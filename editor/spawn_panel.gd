@@ -512,6 +512,11 @@ func _finish_place(carrier: Node3D, _card: Dictionary, cancel: bool) -> void:
 	if carrier == null or not is_instance_valid(carrier):
 		return
 	if cancel:
+		# The carrier was selected the moment the drag started, so the gizmo is
+		# still floating where the object used to be. Clear the selection first,
+		# then throw the object away.
+		if EditorTools != null and EditorTools._selected == carrier:
+			EditorTools._select(null)
 		carrier.queue_free()
 		return
 	_select_new(carrier)

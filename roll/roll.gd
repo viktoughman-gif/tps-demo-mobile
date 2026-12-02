@@ -448,11 +448,13 @@ func _place_marker() -> void:
 func _build_racers() -> void:
 	# Three opponents stand on the platform behind the basket: the demo's own little
 	# robot, frozen in its bind pose, no controller and no animation.
+	# Evenly spaced on the back of the platform, all facing the ramp: three
+	# opponents in a line read as a field, not as a couple of stragglers.
 	for i in AI_COUNT:
 		var holder: Node3D = Node3D.new()
 		holder.name = "Opponent%d" % (i + 1)
-		holder.position = Vector3(float([-4.6, 4.6, -4.6][i]), TOP_Y, float([-1.6, -1.6, -5.2][i]))
-		holder.rotation_degrees = Vector3(0, 180, 0)
+		var lane_x: float = (float(i) - float(AI_COUNT - 1) * 0.5) * 4.8
+		holder.position = Vector3(lane_x, TOP_Y, -6.2)
 		holder.rotation_degrees = Vector3(0, 180, 0)
 		add_child(holder)
 		var robot: Node3D = PLAYER_MODEL_SCENE.instantiate() as Node3D
@@ -852,8 +854,24 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.physics_material_override = material
 
 	_rollers_root.add_child(body)
+
+	# Who is rolling what: a billboard tag rides the prop and shows the owner and
+	# the live distance, so a field of anonymous crates still reads as a race.
+	var tag: Label3D = Label3D.new()
+	tag.name = "Tag"
+	tag.font_size = 64
+	tag.pixel_size = 0.0038
+	tag.outline_size = 10
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.no_depth_test = true
+	tag.modulate = Color(1.0, 0.80, 0.32) if racer_name == "YOU" else Color(0.60, 0.86, 1.0)
+	tag.text = racer_name
+	tag.position = Vector3(0.0, 1.7, 0.0)
+	body.add_child(tag)
+
 	var rec: Dictionary = {
 		"name": racer_name,
+		"tag": tag,
 		"id": id,
 		"body": body,
 		"dist": 0.0,
@@ -877,7 +895,11 @@ func _track_rollers(delta: float) -> void:
 		var z: float = body.global_position.z
 		if z > float(rec["max_z"]):
 			rec["max_z"] = z
-		rec["dist"] = maxf(float(rec["dist"]), z)
+		if z > float(rec["dist"]):
+			rec["dist"] = z
+		var tag: Label3D = rec.get("tag", null)
+		if tag != null and is_instance_valid(tag):
+			tag.text = "%s  %.1f m" % [str(rec["name"]), float(rec["dist"])]
 		rec["age"] = float(rec["age"]) + delta
 		if body.global_position.y < -6.0:
 			rec["done"] = true
@@ -923,7 +945,28 @@ func _finish_round() -> void:
 			_banner.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0))
 	if _hint_label != null:
 		_hint_label.text = "NEXT ROUND IN A MOMENT"
+	_celebrate(best)
 	_update_hud()
+
+
+func _celebrate(best: Dictionary) -> void:
+	# The winner hops: the prop itself for a player win, and the owning CPU robot
+	# bounces in place when the field takes it.
+	var body: RigidBody3D = best.get("body", null)
+	if body != null and is_instance_valid(body):
+		body.apply_impulse(Vector3(randf_range(-1.5, 1.5), body.mass * 9.0, 0.0))
+	var nm: String = str(best["name"])
+	if nm.begins_with("CPU "):
+		var idx: int = int(nm.substr(4)) - 1
+		var holder: Node3D = get_node_or_null("Opponent%d" % (idx + 1)) as Node3D
+		if holder != null:
+			var t: Tween = create_tween()
+			t.set_trans(Tween.TRANS_SINE)
+			for hop in 3:
+				t.tween_property(holder, "position:y", TOP_Y + 0.9, 0.20).set_ease(Tween.EASE_OUT)
+				t.tween_property(holder, "position:y", TOP_Y, 0.24).set_ease(Tween.EASE_IN)
+			var spin: Tween = create_tween()
+			spin.tween_property(holder, "rotation_degrees:y", 180.0 + 360.0, 1.3).set_ease(Tween.EASE_IN_OUT)
 
 
 func _show_final() -> void:
