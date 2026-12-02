@@ -7,14 +7,24 @@ below and the update becomes a single press.
 ## 1. Termux:Widget (one tap on the home screen)
 
 1. Install `Termux:Widget` (same source as your Termux install).
-2. In Termux:
+2. In Termux, create a *real* script in `~/.shortcuts` (not a symlink: Android's
+   scoped storage stops the widget from resolving links into `/storage`, and the
+   list then says "No files in $HOME/.shortcuts/"):
 
 ```bash
 mkdir -p ~/.shortcuts
-ln -sf /storage/emulated/0/Documents/Godot/tps-demo-mobile/tools/pull.sh ~/.shortcuts/pull-tps-demo.sh
+cat > ~/.shortcuts/pull-tps-demo.sh <<'EOS'
+#!/data/data/com.termux/files/usr/bin/bash
+cd /storage/emulated/0/Documents/Godot/tps-demo-mobile || exit 1
+git pull --ff-only
+git log --oneline -3
+sleep 1
+EOS
+chmod +x ~/.shortcuts/pull-tps-demo.sh
+ls -l ~/.shortcuts
 ```
 
-3. Long press the home screen -> Widgets -> Termux:Widget -> add `pull-tps-demo`.
+3. Long press the home screen -> Widgets -> Termux:Widget -> add `pull-tps-demo.sh`.
    Every tap runs `git pull --ff-only` and prints the last three commits.
 
 ## 2. MGit (no terminal at all)

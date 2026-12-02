@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# One-tap update for the Android build: double tap this from Termux:Widget, or run
-# it from a terminal. It never merges by hand — a diverged working copy stops and
-# tells you instead of leaving conflict markers inside the Godot project.
-cd "$(dirname "$0")/.." || exit 1
+# One-tap update for the Android build. Runs from Termux:Widget or a plain shell.
+# Written to be safe when it is *copied* somewhere else (a symlink into
+# /storage does not survive scoped storage, see tools/pull.md), so it finds the
+# checkout by path instead of trusting $0.
+REPO="/storage/emulated/0/Documents/Godot/tps-demo-mobile"
+cd "$(dirname "$0")/.." 2>/dev/null || true
+if [ ! -d "$PWD/.git" ]; then
+	cd "$REPO" 2>/dev/null || { echo "!! project folder not found: $REPO"; exit 1; }
+fi
 echo "== pulling $(basename "$PWD") =="
 if ! git pull --ff-only; then
 	echo
 	echo "!! pull failed. Close Godot first, then run: git status"
-	echo
 else
 	echo
 	echo "== now at =="
