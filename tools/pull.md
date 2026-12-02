@@ -7,7 +7,10 @@ below and the update becomes a single press.
 ## 1. Termux:Widget (one tap on the home screen)
 
 1. Install `Termux:Widget` (same source as your Termux install).
-2. In Termux, create a *real* script in `~/.shortcuts` (not a symlink: Android's
+2. In Termux, create a *real* script in `~/.shortcuts`. The `export` lines are
+   mandatory: Termux:Widget runs shortcuts with a bare environment, so git would
+   otherwise look for its config under `/data/local/tmp` (lock: permission denied)
+   and `less` would not be found (`unable to execute pager`). (not a symlink: Android's
    scoped storage stops the widget from resolving links into `/storage`, and the
    list then says "No files in $HOME/.shortcuts/"):
 
@@ -15,10 +18,14 @@ below and the update becomes a single press.
 mkdir -p ~/.shortcuts
 cat > ~/.shortcuts/pull-tps-demo.sh <<'EOS'
 #!/data/data/com.termux/files/usr/bin/bash
+export HOME=/data/data/com.termux/files/home
+export PATH=/data/data/com.termux/files/usr/bin:$PATH
+export GIT_CONFIG_GLOBAL=$HOME/.gitconfig
+export PAGER=cat GIT_PAGER=cat
 cd /storage/emulated/0/Documents/Godot/tps-demo-mobile || exit 1
-git pull --ff-only
-git log --oneline -3
-sleep 1
+git --no-pager pull --ff-only
+git --no-pager log --oneline -3
+sleep 2
 EOS
 chmod +x ~/.shortcuts/pull-tps-demo.sh
 ls -l ~/.shortcuts
