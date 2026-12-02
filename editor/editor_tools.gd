@@ -200,8 +200,9 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 			if grabbed != Vector3.INF:
 				_drag = {
 					"index": index,
-					"kind": "floor",
+					"kind": "carry",
 					"offset": prop.global_position - grabbed,
+					"carry": _carry_height(),
 					"start_y": prop.global_position.y,
 					"grab": pos,
 				}
@@ -312,6 +313,15 @@ func _pick_prop(screen_pos: Vector2) -> void:
 		return
 	var prop: Node3D = _resolve_prop(hit["collider"])
 	_select(prop)
+
+
+func _carry_height() -> float:
+	# Chest height of the character, so a carried prop reads as held in the hand.
+	for node in get_tree().get_nodes_in_group(&"player_input_sync"):
+		var body: Node = node.get_parent()
+		if body is Node3D and is_instance_valid(body):
+			return (body as Node3D).global_position.y + 1.35
+	return 1.35
 
 
 func _ground_point(screen_pos: Vector2, plane_y: float) -> Vector3:
@@ -489,13 +499,17 @@ func _apply_drag(screen_pos: Vector2) -> void:
 
 	# Floor grab has its own key set, so it must be handled before any gizmo
 	# drag fields are read.
-	if _drag["kind"] == "floor":
-		var plane_y: float = float(_drag["start_y"])
+	if _drag["kind"] == "carry":
+		# Carry the prop at hand height so it sits exactly under the fingertip: the
+		# ray is intersected with a horizontal plane at chest level, so the object
+		# tracks the finger pixel-for-pixel instead of sliding along the floor.
+		var plane_y: float = float(_drag["carry"])
 		var point: Vector3 = _ground_point(screen_pos, plane_y)
 		if point == Vector3.INF:
 			return
 		var grab_offset: Vector3 = _drag["offset"]
-		_selected.global_transform = Transform3D(_selected.global_transform.basis, Vector3(point.x + grab_offset.x, plane_y, point.z + grab_offset.z))
+		var basis: Basis = _selected.global_transform.basis
+		_selected.global_transform = Transform3D(basis, Vector3(point.x + grab_offset.x, plane_y, point.z + grab_offset.z))
 		return
 
 	var axis: Vector3 = _drag["axis"]
