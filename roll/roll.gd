@@ -15,7 +15,10 @@ const PlayerScene: PackedScene = preload("res://player/player.tscn")
 const PropCatalog: GDScript = preload("res://sandbox/prop_catalog.gd")
 const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 
-# A short hill on purpose: 6.5 m of drop over 24 m of slope, then a 54 m run-out.
+# A short, steep hill: 6.5 m of drop crammed into 12 m of slope (28 degrees, was 15),
+# then a 66 m run-out. Steeper lip is the only way to make the props actually move on
+# a phone-sized course: roll acceleration is g*sin(theta)/(1+I/mr2), so doubling the
+# angle roughly doubles the launch speed.
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
@@ -23,7 +26,7 @@ const TOP_Y: float = 6.5
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
-const SLOPE_END_Z: float = 24.0
+const SLOPE_END_Z: float = 12.0
 const SLOPE_DROP: float = 6.5
 const RUN_END_Z: float = 78.0
 const HALF_W: float = 5.4
@@ -39,13 +42,13 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
 	"sphere": {"mass": 1.5, "friction": 0.10, "bounce": 0.20, "damping": 0.05},
-	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.14},
+	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.10},
 	"barrel": {"mass": 2.4, "friction": 0.08, "bounce": 0.10, "damping": 0.04},
-	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.18},
-	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.34},
-	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.40},
-	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.26},
-	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.60}
+	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.12},
+	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.22},
+	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.22},
+	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.16},
+	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.34}
 }
 
 var player: CharacterBody3D = null

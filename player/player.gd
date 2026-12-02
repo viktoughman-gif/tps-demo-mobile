@@ -328,6 +328,7 @@ func apply_input(delta: float) -> void:
 	set_velocity(velocity)
 	set_up_direction(Vector3.UP)
 	move_and_slide()
+	_unstick_if_wedged(delta)
 
 	orientation.origin = Vector3() # Clear accumulated root motion displacement (was applied to speed).
 	orientation = orientation.orthonormalized() # Orthonormalize orientation.
@@ -349,6 +350,49 @@ func jump() -> void:
 func land() -> void:
 	animate(Animations.JUMP_DOWN, 0.0)
 	sound_effect_land.play()
+
+
+var _wedge_timer: float = 0.0
+var _wedge_pos: Vector3 = Vector3.ZERO
+var _wedge_cooldown: float = 0.0
+
+
+func _unstick_if_wedged(delta: float) -> void:
+	# Standing between two rigid bodies (a racing prop and a CPU racer) makes their
+	# contact normals cancel out, so the capsule reports zero motion while the stick
+	# is still pushing. Detect that and shove the capsule along the requested direction;
+	# it only fires in Roll Run, where being squeezed is actually possible.
+	if _wedge_cooldown > 0.0:
+		_wedge_cooldown -= delta
+	if not player_input.roll_mode or not is_on_floor():
+		_wedge_timer = 0.0
+		_wedge_pos = global_position
+		return
+	var wish: Vector2 = player_input.motion
+	if wish.length() < 0.35:
+		_wedge_timer = 0.0
+		_wedge_pos = global_position
+		return
+	var travelled: float = Vector2(global_position.x - _wedge_pos.x, global_position.z - _wedge_pos.z).length()
+	if travelled > 0.04:
+		_wedge_timer = 0.0
+		_wedge_pos = global_position
+		return
+	_wedge_timer += delta
+	if _wedge_timer < 0.15 or _wedge_cooldown > 0.0:
+		return
+	var basis_cam: Basis = Basis(player_input.get_camera_base_quaternion())
+	var dir: Vector3 = basis_cam.x * wish.x + (-basis_cam.z) * wish.y
+	dir.y = 0.0
+	if dir.length() < 0.01:
+		_wedge_timer = 0.0
+		return
+	dir = dir.normalized()
+	global_position += dir * 0.06 + Vector3(0.0, 0.03, 0.0)
+	velocity += dir * 4.0
+	_wedge_timer = 0.0
+	_wedge_cooldown = 0.25
+	_wedge_pos = global_position
 
 
 @rpc("call_local")
