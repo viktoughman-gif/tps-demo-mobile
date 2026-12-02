@@ -15,6 +15,10 @@ cd "$(dirname "$0")/.." 2>/dev/null || true
 if [ ! -d "$PWD/.git" ]; then
 	cd "$REPO" 2>/dev/null || { echo "!! project folder not found: $REPO"; exit 1; }
 fi
+# Godot rewrites project.godot when it opens a project from another engine build, and
+# that rewrite alone aborts a --ff-only pull. Marking it skipped here is idempotent, so
+# the update repairs itself instead of asking the user to remember an extra command.
+git update-index --skip-worktree project.godot 2>/dev/null || true
 echo "== pulling $(basename "$PWD") =="
 if ! git pull --ff-only; then
 	echo
