@@ -2,10 +2,12 @@ class_name CannonWeapon
 extends Node3D
 
 # The heavy cannon of the red robots, rebuilt as a weapon the player can carry.
-# It is the same laser as the enemy fires: the beam mesh and its shader come from
-# enemies/red_robot/laser, the muzzle ring is their charging circle and the hit is
-# their impact_effect scene. What is new is the trigger: hold to gather energy
-# (the ring grows and a short pilot beam appears), let go to discharge.
+#
+# The beam is not an imitation any more: it is the robots' own raymesh with their
+# own LaserShader, driven by hand instead of by their AnimationPlayer. That shader
+# clips the 80 m mesh to `clip` and stretches its radius with `traversal_scale`,
+# which is exactly what the enemy animation does, so the player shot looks like
+# the enemy shot down to the noise and the falloff.
 
 const CHARGE_FULL: float = 1.10
 const CHARGE_MIN: float = 0.32
@@ -13,13 +15,16 @@ const BEAM_LIFE: float = 0.16
 const COOLDOWN: float = 0.85
 const RANGE: float = 400.0
 
+const BEAM_MESH: String = "res://enemies/red_robot/laser/raymesh.mesh"
+const BEAM_MATERIAL: String = "res://enemies/red_robot/laser/LaserMaterial.tres"
+const IMPACT_SCENE: String = "res://enemies/red_robot/laser/impact_effect/impact_effect.tscn"
+
 var player_input: Node = null
 
 var _pivot: Node3D = null
-var _beam_root: Node3D = null
 var _beam: MeshInstance3D = null
-var _muzzle: MeshInstance3D = null
 var _mat: ShaderMaterial = null
+var _muzzle: MeshInstance3D = null
 var _charge_sound: AudioStreamPlayer3D = null
 var _shot_sound: AudioStreamPlayer3D = null
 
@@ -38,22 +43,45 @@ func _build() -> void:
 	_pivot.name = "CannonPivot"
 	add_child(_pivot)
 
-	# The enemy raymesh is driven by their AnimationPlayer (traversal_scale grows the
-	# beam, energy the glow); outside that animation it renders as nothing at all.
-	# So the player version is built the same way by hand: three nested cylinders -
-	# a white-hot core, a red body and a wide additive halo - stretched to the hit
-	# distance. That reads as the robots' beam on a phone without any shader state.
-	_beam_root = Node3D.new()
-	_beam_root.name = "BeamRoot"
-	_beam_root.visible = false
-	_pivot.add_child(_beam_root)
-	_add_beam_layer(0.042, Color(1.0, 0.94, 0.86, 1.0), 14.0, 1.0, false)
-	_add_beam_layer(0.115, Color(1.0, 0.24, 0.10, 1.0), 5.0, 1.0, false)
-	_add_beam_layer(0.30, Color(1.0, 0.16, 0.06, 0.45), 1.6, 0.45, true)
+	var mesh: Mesh = load(BEAM_MESH)
+	_mat = (load(BEAM_MATERIAL) as ShaderMaterial).duplicate() as ShaderMaterial
+	# The enemy AnimationPlayer normally writes these; nobody writes them here, so
+	# they are set once and only `clip` changes per shot.
+	_mat.set_shader_parameter("cutoff_value", 0.45)
+	_mat.set_shader_parameter("energy", 1.7)
+	_mat.set_shader_parameter("traversal_scale", 1.15)
+	_mat.set_shader_parameter("color1", Color(1.0, 0.12, 0.06, 1.0))
+	_mat.set_shader_parameter("uv_scale", Vector2(15.0, 0.5))
+	_mat.set_shader_parameter("offset_uv_x", 0.0)
+	_mat.set_shader_parameter("clip", 0.0)
 
+	_beam = MeshInstance3D.new()
+	_beam.name = "Beam"
+	_beam.mesh = mesh
+	_beam.material_override = _mat
+	_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_beam.visible = false
+	_pivot.add_child(_beam)
+
+	# Muzzle: a small hot dot at the origin of the beam (circle.mesh is the 80 m
+	# tube the enemy uses, far too long to sit on a hand).
 	_muzzle = MeshInstance3D.new()
-	_muzzle.mesh = load("res://enemies/red_robot/laser/circle.mesh")
-	_muzzle.material_override = load("res://enemies/red_robot/laser/LaserCenter.material")
+	_muzzle.name = "Muzzle"
+	var dot: SphereMesh = SphereMesh.new()
+	dot.radius = 0.09
+	dot.height = 0.18
+	dot.radial_segments = 12
+	dot.rings = 6
+	_muzzle.mesh = dot
+	var dot_mat: StandardMaterial3D = StandardMaterial3D.new()
+	dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dot_mat.albedo_color = Color(1.0, 0.55, 0.30, 1.0)
+	dot_mat.emission_enabled = true
+	dot_mat.emission = Color(1.0, 0.42, 0.18)
+	dot_mat.emission_energy_multiplier = 6.0
+	dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dot_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_muzzle.material_override = dot_mat
 	_muzzle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle.visible = false
 	_pivot.add_child(_muzzle)
@@ -68,45 +96,16 @@ func _build() -> void:
 	_shot_sound.unit_size = 18.0
 	add_child(_shot_sound)
 
-	_thick(0.0)
-	_clip(0.0)
 
-
-func _add_beam_layer(radius: float, color: Color, energy: float, alpha: float, additive: bool) -> void:
-	var cyl: CylinderMesh = CylinderMesh.new()
-	cyl.top_radius = radius * 0.55
-	cyl.bottom_radius = radius
-	cyl.height = 1.0
-	cyl.radial_segments = 10
-	cyl.rings = 1
-	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(color.r, color.g, color.b, alpha)
-	mat.emission_enabled = true
-	mat.emission = color
-	mat.emission_energy_multiplier = energy
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	if additive:
-		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.mesh = cyl
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.position = Vector3(0.0, 0.5, 0.0)
-	_beam_root.add_child(mi)
-
-
-func _clip(length: float) -> void:
-	# 1 m cylinders stretched to the measured distance, growing out of the muzzle.
-	if _beam_root == null:
+func _set_beam(length: float) -> void:
+	if _mat == null:
 		return
-	_beam_root.scale = Vector3(1.0, maxf(0.05, length), 1.0)
-
-
-func _thick(value: float) -> void:
-	if _beam_root != null:
-		_beam_root.visible = value > 0.01
+	# `clip` is the enemy's own length control; uv_scale keeps the noise density
+	# constant no matter how far the shot reaches.
+	_mat.set_shader_parameter("clip", maxf(0.0, length))
+	_mat.set_shader_parameter("uv_scale", Vector2(clampf(length * 0.22, 4.0, 70.0), 0.5))
+	if _beam != null:
+		_beam.visible = length > 0.02
 
 
 func _player() -> Node3D:
@@ -125,23 +124,25 @@ func _muzzle_point() -> Vector3:
 	return marker.global_position if marker != null else player.global_position + Vector3(0, 1.6, 0)
 
 
-func _aim_dir(origin: Vector3) -> Vector3:
-	# Always straight out of the camera, whichever view is active: shoot_target is only
-	# refreshed while aiming, and using it stale sent the beam off behind the player.
+func _aim_dir() -> Vector3:
+	# Straight out of the camera: shoot_target is only refreshed while aiming, and
+	# using it stale sent the beam off behind the player.
 	if player_input != null and player_input.has_method(&"get_camera_base_quaternion"):
 		var b: Basis = Basis(player_input.get_camera_base_quaternion())
 		return -b.z.normalized()
 	return -global_transform.basis.z
 
 
-func _basis_y_along(dir: Vector3) -> Basis:
+func _basis_z_along(dir: Vector3) -> Basis:
+	# The raymesh is 80 m long along -Z, so the beam's -Z has to point where the
+	# shot goes.
 	var d: Vector3 = dir.normalized()
 	var up: Vector3 = Vector3.UP
 	if absf(d.dot(up)) > 0.985:
 		up = Vector3.RIGHT
 	var x: Vector3 = up.cross(d).normalized()
-	var z: Vector3 = d.cross(x).normalized()
-	return Basis(x, d, z)
+	var y: Vector3 = d.cross(x).normalized()
+	return Basis(x, y, -d)
 
 
 func hold_charge() -> void:
@@ -169,7 +170,7 @@ func release_fire() -> void:
 func _fire() -> void:
 	var player: Node3D = _player()
 	var origin: Vector3 = _muzzle_point()
-	var dir: Vector3 = _aim_dir(origin)
+	var dir: Vector3 = _aim_dir()
 	var params: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * RANGE)
 	params.collision_mask = 0xFFFFFFFF
 	if player != null:
@@ -181,13 +182,11 @@ func _fire() -> void:
 		var at: Vector3 = col.position
 		var collider: Object = col.get("collider")
 		if collider != null and collider.has_method(&"hit"):
-			# Two hits: the charged shot is worth more than one rifle round.
 			collider.call(&"hit")
 			collider.call(&"hit")
 		_spawn_impact(at)
 
-	_thick(1.0)
-	_clip(dist)
+	_set_beam(dist)
 	_beam_life = BEAM_LIFE
 	if _shot_sound != null:
 		_shot_sound.play()
@@ -196,7 +195,7 @@ func _fire() -> void:
 
 
 func _spawn_impact(at: Vector3) -> void:
-	var scene: PackedScene = load("res://enemies/red_robot/laser/impact_effect/impact_effect.tscn")
+	var scene: PackedScene = load(IMPACT_SCENE)
 	if scene == null:
 		return
 	var blast: Node3D = scene.instantiate()
@@ -209,16 +208,15 @@ func _process(delta: float) -> void:
 		_cool -= delta
 	if _beam_life > 0.0:
 		_beam_life -= delta
-		if _beam_life <= 0.0 and _beam_root != null:
-			_thick(0.0)
+		if _beam_life <= 0.0:
+			_set_beam(0.0)
 	if _holding:
-		# Charging shows a short pilot beam that grows with the gathered energy.
-		_thick(1.0)
-		_clip(0.8 + 2.4 * (_charge / CHARGE_FULL))
+		# Charging: the same beam, just short. It grows with the gathered energy.
+		_set_beam(0.8 + 2.4 * (_charge / CHARGE_FULL))
 	if _muzzle != null:
 		_muzzle.visible = _holding or _charge > 0.0
-		var s: float = 0.25 + 1.35 * (_charge / CHARGE_FULL)
+		var s: float = 0.6 + 2.4 * (_charge / CHARGE_FULL)
 		_muzzle.scale = Vector3(s, s, s)
 	if _pivot != null:
 		var origin: Vector3 = _muzzle_point()
-		_pivot.global_transform = Transform3D(_basis_y_along(_aim_dir(origin)), origin)
+		_pivot.global_transform = Transform3D(_basis_z_along(_aim_dir()), origin)

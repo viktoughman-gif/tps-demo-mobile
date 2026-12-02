@@ -66,6 +66,7 @@ var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
 var _ring_cache: Dictionary = {}
+var _hud_t: float = 0.0
 var _racers: Array = []
 var _ai_picks: Array = []
 var _end_delay: float = 0.0
@@ -952,9 +953,16 @@ func _track_rollers(delta: float) -> void:
 			rec["max_z"] = z
 		if z > float(rec["dist"]):
 			rec["dist"] = z
-		var tag: Label3D = rec.get("tag", null)
-		if tag != null and is_instance_valid(tag):
-			tag.text = "%s  %.1f m" % [str(rec["name"]), float(rec["dist"])]
+		# Label3D re-rasterises its glyphs every time the text changes, so a per-frame
+		# update costs four font passes per frame while everything is moving.
+		rec["tag_t"] = float(rec.get("tag_t", 0.0)) + delta
+		if float(rec["tag_t"]) > 0.2:
+			rec["tag_t"] = 0.0
+			var tag: Label3D = rec.get("tag", null)
+			var shown: float = float(rec.get("tag_dist", -1.0))
+			if tag != null and is_instance_valid(tag) and absf(shown - float(rec["dist"])) > 0.05:
+				rec["tag_dist"] = float(rec["dist"])
+				tag.text = "%s  %.1f m" % [str(rec["name"]), float(rec["dist"])]
 		rec["age"] = float(rec["age"]) + delta
 		if body.global_position.y < -6.0:
 			rec["done"] = true
@@ -1021,7 +1029,9 @@ func _celebrate(best: Dictionary) -> void:
 				t.tween_property(holder, "position:y", TOP_Y + 0.9, 0.20).set_ease(Tween.EASE_OUT)
 				t.tween_property(holder, "position:y", TOP_Y, 0.24).set_ease(Tween.EASE_IN)
 			var spin: Tween = create_tween()
-			spin.tween_property(holder, "rotation_degrees:y", 180.0 + 360.0, 1.3).set_ease(Tween.EASE_IN_OUT)
+			# Start from 0 and land on 360: ending on 540 used to snap everyone
+			# round to face away from the ramp again.
+			spin.tween_property(holder, "rotation_degrees:y", 360.0, 1.3).set_ease(Tween.EASE_IN_OUT)
 
 
 func _show_final() -> void:
@@ -1056,7 +1066,12 @@ func _process(delta: float) -> void:
 			_drop_all()
 	elif _state == "run":
 		_track_rollers(delta)
-		_update_hud()
+		# Rebuilding five labels sixty times a second is what made four rollers feel
+		# heavy on a phone; the numbers only need to move a few times a second.
+		_hud_t += delta
+		if _hud_t > 0.2:
+			_hud_t = 0.0
+			_update_hud()
 		if _all_settled():
 			_finish_round()
 	elif _state == "done":
