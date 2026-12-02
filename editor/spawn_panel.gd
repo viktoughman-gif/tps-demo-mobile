@@ -37,7 +37,7 @@ var _gap: float = 10.0
 var _header_h: float = 40.0
 var _cols: int = 3
 var _cols_choice: int = 3
-var _toolbar_h: float = 42.0
+var _toolbar_h: float = 46.0  # scaled in _layout()
 var _toolbar_rect: Rect2 = Rect2()
 var _minus_rect: Rect2 = Rect2()
 var _plus_rect: Rect2 = Rect2()
@@ -47,7 +47,6 @@ var _place_prop: Node3D = null   # object being dragged out of the catalog
 var _place_touch: int = -1
 var _place_card: Dictionary = {}  # which card is currently in hand
 var _place_inside: bool = false   # finger back over the list -> release cancels
-var _ghosts: Dictionary = {}  # online key -> placeholder box following the finger
 var _hold_t: float = 0.0
 var _pick: bool = false
 var _drag_card: Dictionary = {}  # card currently held, drawn as a floating preview
@@ -122,9 +121,12 @@ func _layout() -> void:
 	# out of the panel is the natural gesture, and it must land somewhere.
 	var panel_h: float = size.y - panel_top - size.y * 0.16
 	_panel_rect = Rect2(Vector2(16.0 * s, panel_top), Vector2(panel_w, panel_h))
+	_toolbar_h = 46.0 * s
 	_toolbar_rect = Rect2(_panel_rect.position, Vector2(panel_w, _toolbar_h))
-	_minus_rect = Rect2(Vector2(_panel_rect.end.x - 84.0 * s, _panel_rect.position.y + 6.0 * s), Vector2(34.0 * s, 30.0 * s))
-	_plus_rect = Rect2(Vector2(_panel_rect.end.x - 44.0 * s, _panel_rect.position.y + 6.0 * s), Vector2(34.0 * s, 30.0 * s))
+	var step_h: float = 32.0 * s
+	var step_y: float = _panel_rect.position.y + (_toolbar_h - step_h) * 0.5
+	_minus_rect = Rect2(Vector2(_panel_rect.end.x - 84.0 * s, step_y), Vector2(34.0 * s, step_h))
+	_plus_rect = Rect2(Vector2(_panel_rect.end.x - 44.0 * s, step_y), Vector2(34.0 * s, step_h))
 
 	# Card size follows the column count, so the grid can be 2 wide or 6 wide
 	# without changing the panel footprint.
@@ -443,33 +445,28 @@ func _begin_drag_out(pos: Vector2) -> void:
 	var ground: Vector3 = _ground_xz(pos)
 	var at: Vector3 = ground if ground != Vector3.INF else _drop_point()
 	if bool(card.get("web", false)):
-		# Online models are not on disk yet, so drag a placeholder: it follows
-		# the finger exactly like a local prop and is swapped for the real model
-		# at the release position once the download finishes.
-		var key: String = str(card["key"])
-		var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
-		var ghost: Node3D = null
-		var known: Variant = _ghosts.get(key, null)
-		if known is Node3D and is_instance_valid(known):
-			ghost = known as Node3D
-		elif stage != null and stage.has_method(&"spawn_item"):
-			ghost = stage.spawn_item(_ghost_kind(), Vector3(at.x, 0.0, at.z)) as Node3D
-			if ghost != null:
-				ghost.set_meta(&"web_ghost", key)
-				_ghosts[key] = ghost
-		if ghost != null and is_instance_valid(ghost):
-			if ground != Vector3.INF:
-				ghost.global_position = Vector3(ground.x, ghost.global_position.y, ground.z)
-			# No gizmo on the placeholder: it only stands in for the download, and
-			# the real model gets selected once it lands.
-			_place_prop = ghost
-			_place_card = card
-			_place_inside = false
-			_place_touch = _press_touch
+		var wkey: String = str(card["key"])
+		var wlabel: String = str(card["label"])
+		if not _remote_templates.has(wkey):
+			# Not downloaded yet: the drag only kicks off the download. No
+			# placeholder, no phantom object in the scene.
+			_request_web(wkey, wlabel, str(card.get("path", "")))
 			_press_touch = -1
-		else:
 			_place_touch = -1
-		_request_web(key, str(card["label"]), str(card["path"]))
+			_place_card = {}
+			return
+		var wstage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
+		if wstage == null or not wstage.has_method(&"spawn_custom_model"):
+			return
+		var wprop: Node3D = wstage.spawn_custom_model((_remote_templates[wkey] as Node3D).duplicate() as Node3D, wlabel, Vector3(at.x, 0.0, at.z)) as Node3D
+		if wprop == null:
+			return
+		_select_new(wprop)
+		_place_prop = wprop
+		_place_card = card
+		_place_inside = false
+		_place_touch = _press_touch
+		_press_touch = -1
 		return
 	var scene: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
 	if scene == null or not scene.has_method(&"spawn_item"):
@@ -511,24 +508,11 @@ func _update_placing(pos: Vector2) -> void:
 	_move_placed(pos)
 
 
-func _finish_place(carrier: Node3D, card: Dictionary, cancel: bool) -> void:
+func _finish_place(carrier: Node3D, _card: Dictionary, cancel: bool) -> void:
 	if carrier == null or not is_instance_valid(carrier):
 		return
-	var key: String = str(card.get("key", ""))
-	var label: String = str(card.get("label", key))
-	var is_web: bool = bool(card.get("web", false))
 	if cancel:
-		if is_web:
-			_ghosts.erase(key)
 		carrier.queue_free()
-		return
-	if is_web:
-		# The placeholder stays exactly where the finger let go; the real model
-		# replaces it in place as soon as the download finishes.
-		_place_prop = null
-		if _remote_templates.has(key):
-			_spawn_web(key, label)
-		_request_web(key, label, str(card.get("path", "")))
 		return
 	_select_new(carrier)
 
@@ -557,7 +541,14 @@ func _tap_card(pos: Vector2) -> void:
 				_load_index()
 			return
 		if bool(card.get("web", false)):
-			_request_web(str(card["key"]), str(card["label"]), str(card["path"]))
+			# Online models: a tap only downloads. The model enters the world when
+			# it is READY and you tap it again, so a download never drops something
+			# into the scene behind your back.
+			var wkey: String = str(card["key"])
+			if _remote_templates.has(wkey):
+				_spawn_web(wkey, str(card["label"]))
+			else:
+				_request_web(wkey, str(card["label"]), str(card["path"]))
 		else:
 			_spawn(str(card["key"]))
 		return
@@ -738,7 +729,8 @@ func _poll_web_tasks() -> void:
 			_remote_templates[key] = scene as Node3D
 			_remote_state[key] = "ready"
 			_thumb_queue.append(key)
-			_spawn_web(key, str(entry2["label"]))
+			# Deliberately no spawn here: the card flips to READY and the model is
+			# placed only when the user asks for it.
 		else:
 			_remote_state[key] = "error"
 
@@ -750,22 +742,7 @@ func _spawn_web(key: String, label: String) -> void:
 	var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
 	if stage == null or not stage.has_method(&"spawn_custom_model"):
 		return
-	var at: Vector3 = _drop_point()
-	var ghost: Variant = _ghosts.get(key, null)
-	if ghost is Node3D:
-		if is_instance_valid(ghost) and _place_prop == ghost:
-			# Still being dragged: swapping it out mid-drag is what made online
-			# models stop following the finger.
-			return
-		if is_instance_valid(ghost):
-			var g: Node3D = ghost as Node3D
-			at = g.global_position
-			if _place_prop == g:
-				_place_prop = null
-				_place_touch = -1
-			g.queue_free()
-		_ghosts.erase(key)
-	_select_new(stage.spawn_custom_model(template.duplicate() as Node3D, label, at))
+	_select_new(stage.spawn_custom_model(template.duplicate() as Node3D, label, _drop_point()))
 
 
 func _node_bounds(node: Node3D) -> Dictionary:
