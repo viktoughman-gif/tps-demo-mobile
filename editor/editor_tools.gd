@@ -315,6 +315,39 @@ func _pick_prop(screen_pos: Vector2) -> void:
 	_select(prop)
 
 
+func _excluded_rids(root: Node) -> Array:
+	# The carried prop sits on layer 1, so a downward probe would land on its own
+	# head and push it up another few centimetres every frame.
+	var out: Array = []
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is CollisionObject3D:
+			out.append((n as CollisionObject3D).get_rid())
+		for c in n.get_children():
+			stack.append(c)
+	return out
+
+
+func _surface_under(screen_pos: Vector2, exclude: Node) -> Vector3:
+	# Aim through the finger at the real world so the prop can rest on the actual
+	# surface instead of a fixed horizontal plane at hand height.
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		return Vector3.INF
+	var origin: Vector3 = camera.project_ray_origin(screen_pos)
+	var dir: Vector3 = camera.project_ray_normal(screen_pos)
+	var params: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * 400.0)
+	params.collision_mask = 1
+	if exclude != null:
+		params.exclude = _excluded_rids(exclude)
+	var space: PhysicsDirectSpaceState3D = get_viewport().world_3d.direct_space_state
+	var hit: Dictionary = space.intersect_ray(params)
+	if hit.is_empty():
+		return Vector3.INF
+	return hit["position"]
+
+
 func _carry_height() -> float:
 	# Chest height of the character, so a carried prop reads as held in the hand.
 	for node in get_tree().get_nodes_in_group(&"player_input_sync"):
@@ -504,12 +537,20 @@ func _apply_drag(screen_pos: Vector2) -> void:
 		# ray is intersected with a horizontal plane at chest level, so the object
 		# tracks the finger pixel-for-pixel instead of sliding along the floor.
 		var plane_y: float = float(_drag["carry"])
-		var point: Vector3 = _ground_point(screen_pos, plane_y)
+		var surface: Vector3 = _surface_under(screen_pos, _selected)
+		var point: Vector3 = surface
+		var rest_y: float = 0.0
+		if point == Vector3.INF:
+			point = _ground_point(screen_pos, plane_y)
+			rest_y = plane_y - float(_drag.get("lift", 0.0))
+		else:
+			# The prop's origin is its bottom, so the holder rests exactly on the hit point.
+			rest_y = point.y
 		if point == Vector3.INF:
 			return
 		var grab_offset: Vector3 = _drag["offset"]
 		var basis: Basis = _selected.global_transform.basis
-		_selected.global_transform = Transform3D(basis, Vector3(point.x + grab_offset.x, plane_y, point.z + grab_offset.z))
+		_selected.global_transform = Transform3D(basis, Vector3(point.x + grab_offset.x, rest_y, point.z + grab_offset.z))
 		return
 
 	var axis: Vector3 = _drag["axis"]

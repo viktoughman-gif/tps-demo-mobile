@@ -11,7 +11,7 @@ extends Node3D
 
 const CHARGE_FULL: float = 1.10
 const CHARGE_MIN: float = 0.32
-const BEAM_LIFE: float = 0.16
+const BEAM_LIFE: float = 0.28
 const COOLDOWN: float = 0.85
 const RANGE: float = 400.0
 
@@ -32,6 +32,7 @@ var _charge: float = 0.0
 var _beam_life: float = 0.0
 var _cool: float = 0.0
 var _holding: bool = false
+var _flash: float = 0.0
 
 
 func _ready() -> void:
@@ -49,7 +50,7 @@ func _build() -> void:
 	# they are set once and only `clip` changes per shot.
 	_mat.set_shader_parameter("cutoff_value", 0.45)
 	_mat.set_shader_parameter("energy", 1.7)
-	_mat.set_shader_parameter("traversal_scale", 1.15)
+	_mat.set_shader_parameter("traversal_scale", 2.40)
 	_mat.set_shader_parameter("color1", Color(1.0, 0.12, 0.06, 1.0))
 	_mat.set_shader_parameter("uv_scale", Vector2(15.0, 0.5))
 	_mat.set_shader_parameter("offset_uv_x", 0.0)
@@ -68,8 +69,8 @@ func _build() -> void:
 	_muzzle = MeshInstance3D.new()
 	_muzzle.name = "Muzzle"
 	var dot: SphereMesh = SphereMesh.new()
-	dot.radius = 0.09
-	dot.height = 0.18
+	dot.radius = 0.14
+	dot.height = 0.28
 	dot.radial_segments = 12
 	dot.rings = 6
 	_muzzle.mesh = dot
@@ -78,7 +79,7 @@ func _build() -> void:
 	dot_mat.albedo_color = Color(1.0, 0.55, 0.30, 1.0)
 	dot_mat.emission_enabled = true
 	dot_mat.emission = Color(1.0, 0.42, 0.18)
-	dot_mat.emission_energy_multiplier = 6.0
+	dot_mat.emission_energy_multiplier = 8.0
 	dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	dot_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_muzzle.material_override = dot_mat
@@ -103,7 +104,10 @@ func _set_beam(length: float) -> void:
 	# `clip` is the enemy's own length control; uv_scale keeps the noise density
 	# constant no matter how far the shot reaches.
 	_mat.set_shader_parameter("clip", maxf(0.0, length))
-	_mat.set_shader_parameter("uv_scale", Vector2(clampf(length * 0.22, 4.0, 70.0), 0.5))
+	# The shader squashes UV.x by clip/80 as it stretches the 80 m mesh, so the
+	# scale has to grow inversely to keep the noise density the same as the enemy's
+	# 15 repeats — otherwise a long shot turns into a handful of blotches.
+	_mat.set_shader_parameter("uv_scale", Vector2(clampf(15.0 * 80.0 / maxf(1.0, length), 6.0, 900.0), 0.5))
 	if _beam != null:
 		_beam.visible = length > 0.02
 
@@ -125,8 +129,12 @@ func _muzzle_point() -> Vector3:
 
 
 func _aim_dir() -> Vector3:
-	# Straight out of the camera: shoot_target is only refreshed while aiming, and
-	# using it stale sent the beam off behind the player.
+	# Fire along the camera's real view axis. The camera base quaternion is the rig
+	# the boom hangs off, and its -Z points at the player from behind, which is why
+	# the beam kept coming out backwards.
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam != null:
+		return -cam.global_transform.basis.z.normalized()
 	if player_input != null and player_input.has_method(&"get_camera_base_quaternion"):
 		var b: Basis = Basis(player_input.get_camera_base_quaternion())
 		return -b.z.normalized()
@@ -140,9 +148,13 @@ func _basis_z_along(dir: Vector3) -> Basis:
 	var up: Vector3 = Vector3.UP
 	if absf(d.dot(up)) > 0.985:
 		up = Vector3.RIGHT
-	var x: Vector3 = up.cross(d).normalized()
-	var y: Vector3 = d.cross(x).normalized()
-	return Basis(x, y, -d)
+	# Right-handed basis whose Z column is -dir: the raymesh runs along its own -Z.
+	# Building X from up×dir instead of up×(-dir) produced a mirrored (negative
+	# determinant) transform, which also made the beam behave strangely.
+	var z: Vector3 = -d
+	var x: Vector3 = up.cross(z).normalized()
+	var y: Vector3 = z.cross(x).normalized()
+	return Basis(x, y, z)
 
 
 func hold_charge() -> void:
@@ -186,8 +198,13 @@ func _fire() -> void:
 			collider.call(&"hit")
 		_spawn_impact(at)
 
-	_set_beam(dist)
+	# The hitscan still reaches 400 m, but the drawn beam is capped: a shot into
+	# open sky otherwise draws a 400 m column out of the muzzle.
+	_set_beam(minf(dist, 90.0))
 	_beam_life = BEAM_LIFE
+	# The flash is what actually reads as "a shot happened": the beam runs straight
+	# down the camera axis, so from the shooter's own view it is nearly end-on.
+	_flash = 0.14
 	if _shot_sound != null:
 		_shot_sound.play()
 	if player_input != null and player_input.has_method(&"kick_cannon"):
@@ -213,9 +230,13 @@ func _process(delta: float) -> void:
 	if _holding:
 		# Charging: the same beam, just short. It grows with the gathered energy.
 		_set_beam(0.8 + 2.4 * (_charge / CHARGE_FULL))
+	if _flash > 0.0:
+		_flash -= delta
 	if _muzzle != null:
-		_muzzle.visible = _holding or _charge > 0.0
+		_muzzle.visible = _holding or _charge > 0.0 or _flash > 0.0
 		var s: float = 0.6 + 2.4 * (_charge / CHARGE_FULL)
+		if _flash > 0.0:
+			s = 5.0 * (_flash / 0.14)
 		_muzzle.scale = Vector3(s, s, s)
 	if _pivot != null:
 		var origin: Vector3 = _muzzle_point()

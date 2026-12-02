@@ -520,7 +520,11 @@ func _move_placed(pos: Vector2) -> void:
 	var ground: Vector3 = _ground_xz(pos)
 	if ground == Vector3.INF or _place_prop == null or not is_instance_valid(_place_prop):
 		return
-	_place_prop.global_position = Vector3(ground.x, _place_prop.global_position.y, ground.z)
+	# Sit the prop on whatever is under the finger. Keeping the old Y is what made
+	# every dragged model hover a hand's height above the floor.
+	var surface: Vector3 = EditorTools._surface_under(pos, _place_prop) if EditorTools != null else Vector3.INF
+	var rest_y: float = surface.y if surface != Vector3.INF else _place_prop.global_position.y
+	_place_prop.global_position = Vector3(ground.x, rest_y, ground.z)
 
 
 func _update_placing(pos: Vector2) -> void:

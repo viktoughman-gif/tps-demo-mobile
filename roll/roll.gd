@@ -494,13 +494,18 @@ func _build_racers() -> void:
 	# robot, frozen in its bind pose, no controller and no animation.
 	# Evenly spaced on the back of the platform, all facing the ramp: three
 	# opponents in a line read as a field, not as a couple of stragglers.
+	# The platform behind the lip is *behind* the chase camera (it sits at z≈-5.7
+	# while these stood at -6.2), so the field was invisible. They now line the left
+	# coping along the run, facing down the slope, where the player can actually see
+	# them and where they never sit in the ball's way.
 	for i in AI_COUNT:
 		var holder: Node3D = Node3D.new()
 		holder.name = "Opponent%d" % (i + 1)
-		var lane_x: float = (float(i) - float(AI_COUNT - 1) * 0.5) * 4.8
-		holder.position = Vector3(lane_x, TOP_Y, -6.2)
-		# Facing the ramp, same as the player: 180 turned them all away from it.
-		holder.rotation_degrees = Vector3.ZERO
+		holder.position = Vector3(-(HALF_W + 0.2), 1.8, 7.0 + float(i) * 3.6)
+		# Facing down the run, turned a little into the lane so they read as watching
+		# the balls instead of presenting their backs to the camera.
+		holder.rotation_degrees = Vector3(0.0, -22.0, 0.0)
+		holder.set_meta(&"base_y", 1.8)
 		add_child(holder)
 		var robot: Node3D = PLAYER_MODEL_SCENE.instantiate() as Node3D
 		if robot != null:
@@ -512,7 +517,13 @@ func _build_racers() -> void:
 		tag.font_size = 64
 		tag.pixel_size = 0.005
 		tag.modulate = Color(1.0, 0.72, 0.35)
-		tag.position = Vector3(0, 2.5, 0)
+		tag.outline_size = 14
+		tag.outline_modulate = Color(0.05, 0.04, 0.04, 0.95)
+		# Without billboard the tag shows its back to the chase camera and reads
+		# mirrored, which is why CRATE/CPU came out backwards in the last pass.
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.position = Vector3(0, 2.9, 0)
 		holder.add_child(tag)
 
 	_rollers_root = Node3D.new()
@@ -956,13 +967,16 @@ func _track_rollers(delta: float) -> void:
 		# Label3D re-rasterises its glyphs every time the text changes, so a per-frame
 		# update costs four font passes per frame while everything is moving.
 		rec["tag_t"] = float(rec.get("tag_t", 0.0)) + delta
-		if float(rec["tag_t"]) > 0.2:
+		if float(rec["tag_t"]) > 0.5:
 			rec["tag_t"] = 0.0
 			var tag: Label3D = rec.get("tag", null)
 			var shown: float = float(rec.get("tag_dist", -1.0))
-			if tag != null and is_instance_valid(tag) and absf(shown - float(rec["dist"])) > 0.05:
-				rec["tag_dist"] = float(rec["dist"])
-				tag.text = "%s  %.1f m" % [str(rec["name"]), float(rec["dist"])]
+			# Whole metres only: every tenth of a metre forced another outline pass
+			# over 96 px glyphs, which is exactly the hitch felt while rolling.
+			var metres: float = floorf(float(rec["dist"]))
+			if tag != null and is_instance_valid(tag) and absf(shown - metres) > 0.01:
+				rec["tag_dist"] = metres
+				tag.text = "%s  %d m" % [str(rec["name"]), int(metres)]
 		rec["age"] = float(rec["age"]) + delta
 		if body.global_position.y < -6.0:
 			rec["done"] = true
@@ -1023,11 +1037,12 @@ func _celebrate(best: Dictionary) -> void:
 		var idx: int = int(nm.substr(4)) - 1
 		var holder: Node3D = get_node_or_null("Opponent%d" % (idx + 1)) as Node3D
 		if holder != null:
+			var base_y: float = float(holder.get_meta(&"base_y", TOP_Y))
 			var t: Tween = create_tween()
 			t.set_trans(Tween.TRANS_SINE)
 			for hop in 3:
-				t.tween_property(holder, "position:y", TOP_Y + 0.9, 0.20).set_ease(Tween.EASE_OUT)
-				t.tween_property(holder, "position:y", TOP_Y, 0.24).set_ease(Tween.EASE_IN)
+				t.tween_property(holder, "position:y", base_y + 0.9, 0.20).set_ease(Tween.EASE_OUT)
+				t.tween_property(holder, "position:y", base_y, 0.24).set_ease(Tween.EASE_IN)
 			var spin: Tween = create_tween()
 			# Start from 0 and land on 360: ending on 540 used to snap everyone
 			# round to face away from the ramp again.
@@ -1069,7 +1084,7 @@ func _process(delta: float) -> void:
 		# Rebuilding five labels sixty times a second is what made four rollers feel
 		# heavy on a phone; the numbers only need to move a few times a second.
 		_hud_t += delta
-		if _hud_t > 0.2:
+		if _hud_t > 0.4:
 			_hud_t = 0.0
 			_update_hud()
 		if _all_settled():
@@ -1222,5 +1237,7 @@ func _update_hud() -> void:
 		rows.append("")
 	for i in _board_rows.size():
 		var text: String = rows[i] if i < rows.size() else ""
+		if _board_rows[i].text == text:
+			continue
 		_board_rows[i].text = text
 		_board_rows[i].add_theme_color_override("font_color", Color(0.98, 0.78, 0.40) if i == 0 else Color(0.86, 0.89, 0.94))
