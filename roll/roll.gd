@@ -65,6 +65,7 @@ var _round: int = 0
 var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
+var _ring_cache: Dictionary = {}
 var _racers: Array = []
 var _ai_picks: Array = []
 var _end_delay: float = 0.0
@@ -407,6 +408,11 @@ func _build_shelf() -> void:
 		_shelf_root.add_child(holder)
 		var visual: Node3D = _make_item_visual(id)
 		holder.add_child(visual)
+		# Measure the actual visual, not the catalog bounds: a template mesh that
+		# gets scaled on the way in makes the catalog radius twice too big, and a
+		# hoop that wide does not read as "this one".
+		var vb: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
+		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.07, 0.34, 0.95)
 		# The props on the deck are solid: walking into them should bump, not pass
 		# straight through a picture of a barrel.
 		var body: StaticBody3D = StaticBody3D.new()
@@ -424,8 +430,12 @@ func _build_shelf() -> void:
 	_marker = MeshInstance3D.new()
 	_marker.name = "Armed"
 	var ring_mesh: TorusMesh = TorusMesh.new()
-	ring_mesh.inner_radius = 0.40
-	ring_mesh.outer_radius = 0.58
+	# Unit ring; _place_marker() scales it to the selected prop so it circles the
+	# object instead of slicing through it.
+	ring_mesh.inner_radius = 1.00
+	ring_mesh.outer_radius = 1.16
+	ring_mesh.rings = 32
+	ring_mesh.ring_segments = 8
 	_marker.mesh = ring_mesh
 	var marker_mat: StandardMaterial3D = StandardMaterial3D.new()
 	marker_mat.albedo_color = Color(0.98, 0.62, 0.20)
@@ -434,7 +444,6 @@ func _build_shelf() -> void:
 	marker_mat.emission_energy_multiplier = 2.0
 	marker_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_marker.material_override = marker_mat
-	_marker.rotation_degrees = Vector3(90, 0, 0)
 	_shelf_root.add_child(_marker)
 	_place_marker()
 
@@ -442,7 +451,41 @@ func _build_shelf() -> void:
 func _place_marker() -> void:
 	if _marker == null:
 		return
-	_marker.position = Vector3(-4.55 + 1.3 * float(_armed), TOP_Y + 0.06, -1.6)
+	var kind: String = _armed_kind()
+	# Fit the hoop to the prop's own footprint: a fixed size either slices through
+	# a wide prop or floats way outside a thin one.
+	var radius: float = _ring_radius(kind)
+	var k: float = radius / 1.08
+	_marker.scale = Vector3(k, k, k)
+	# Waist height of the prop, not the deck: a hoop around it, not a puddle under it.
+	_marker.position = Vector3(-4.55 + 1.3 * float(_armed), TOP_Y + 0.52, -1.6)
+
+
+func _ring_radius(kind: String) -> float:
+	if _ring_cache.has(kind):
+		return float(_ring_cache[kind])
+	var bounds: Dictionary = PropCatalog.bounds(kind)
+	return clampf(float(bounds.get("radius", 0.8)) * 0.72 + 0.06, 0.34, 0.95)
+
+
+func _walk_aabb(node: Node, xf: Transform3D) -> AABB:
+	var here: Transform3D = xf
+	if node is Node3D:
+		here = xf * (node as Node3D).transform
+	var box: AABB = AABB()
+	var first: bool = true
+	if node is MeshInstance3D:
+		var mesh: Mesh = (node as MeshInstance3D).mesh
+		if mesh != null:
+			box = here * mesh.get_aabb()
+			first = false
+	for child in node.get_children():
+		var sub: AABB = _walk_aabb(child, here)
+		if sub.size.length() < 0.001:
+			continue
+		box = sub if first else box.merge(sub)
+		first = false
+	return box
 
 
 func _build_racers() -> void:
@@ -504,6 +547,8 @@ func _build_hud() -> void:
 	_round_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	_round_label.add_theme_constant_override("shadow_offset_x", 2)
 	_round_label.add_theme_constant_override("shadow_offset_y", 2)
+	_round_label.add_theme_constant_override("outline_size", 7)
+	_round_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.85))
 	_round_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	_round_label.offset_top = 20
 	_round_label.offset_bottom = 70
@@ -528,6 +573,10 @@ func _build_hud() -> void:
 	_armed_label = Label.new()
 	_armed_label.add_theme_font_size_override("font_size", 30)
 	_armed_label.add_theme_color_override("font_color", Color(0.98, 0.66, 0.24))
+	_armed_label.add_theme_constant_override("outline_size", 7)
+	_armed_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.85))
+	_armed_label.add_theme_constant_override("shadow_offset_x", 2)
+	_armed_label.add_theme_constant_override("shadow_offset_y", 2)
 	_armed_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_armed_label.offset_bottom = -132
 	_armed_label.offset_top = -186
@@ -537,6 +586,8 @@ func _build_hud() -> void:
 	_hint_label = Label.new()
 	_hint_label.add_theme_font_size_override("font_size", 28)
 	_hint_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
+	_hint_label.add_theme_constant_override("outline_size", 5)
+	_hint_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.8))
 	_hint_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_hint_label.offset_bottom = -76
 	_hint_label.offset_top = -128

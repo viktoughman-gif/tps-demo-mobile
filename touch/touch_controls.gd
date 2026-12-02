@@ -374,7 +374,9 @@ func _on_draw() -> void:
 	var menu_label: String = "MENU"
 	var menu_font: int = int(30.0 * s)
 	var menu_w: float = font.get_string_size(menu_label, HORIZONTAL_ALIGNMENT_LEFT, -1, menu_font).x
-	_draw_node.draw_string(font, _menu.position + Vector2((_menu.size.x - menu_w) * 0.5, _menu.size.y * 0.5 + menu_font * 0.36), menu_label, HORIZONTAL_ALIGNMENT_LEFT, -1, menu_font, Color(1, 1, 1, 0.85))
+	var menu_at: Vector2 = _menu.position + Vector2((_menu.size.x - menu_w) * 0.5, _menu.size.y * 0.5 + menu_font * 0.36)
+	_draw_node.draw_string_outline(font, menu_at, menu_label, HORIZONTAL_ALIGNMENT_LEFT, -1, menu_font, int(4.0 * s), Color(0.02, 0.03, 0.05, 0.6))
+	_draw_node.draw_string(font, menu_at, menu_label, HORIZONTAL_ALIGNMENT_LEFT, -1, menu_font, Color(1, 1, 1, 0.92))
 
 	var sync: Node = _sync()
 	var fp: bool = sync != null and sync.has_method(&"is_first_person") and sync.is_first_person()
@@ -383,7 +385,9 @@ func _on_draw() -> void:
 	var view_label: String = "1P" if fp else "3P"
 	var view_font: int = int(30.0 * s)
 	var view_w: float = font.get_string_size(view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font).x
-	_draw_node.draw_string(font, _view.position + Vector2((_view.size.x - view_w) * 0.5, _view.size.y * 0.5 + view_font * 0.36), view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font, Color(1, 1, 1, 0.9))
+	var view_at: Vector2 = _view.position + Vector2((_view.size.x - view_w) * 0.5, _view.size.y * 0.5 + view_font * 0.36)
+	_draw_node.draw_string_outline(font, view_at, view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font, int(4.0 * s), Color(0.02, 0.03, 0.05, 0.6))
+	_draw_node.draw_string(font, view_at, view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font, Color(1, 1, 1, 0.92))
 
 	if _stick_touch != -1:
 		_draw_node.draw_circle(_stick_center, 150.0 * s, Color(1, 1, 1, 0.10))
@@ -405,11 +409,15 @@ func _on_draw() -> void:
 		if is_pressed:
 			fill = Color(1, 1, 1, 0.72)
 		_draw_node.draw_circle(data["pos"], data["r"], Color(fill.r, fill.g, fill.b, fill.a * 0.55))
-		_draw_node.draw_arc(data["pos"], data["r"], 0.0, TAU, 48, Color(1, 1, 1, 0.55), 3.0 * s, true)
+		# Inner highlight turns the flat disc into something that reads as a button.
+		_draw_node.draw_circle(data["pos"] - Vector2(0.0, data["r"] * 0.28), data["r"] * 0.62, Color(1, 1, 1, 0.10 if not is_pressed else 0.16))
+		_draw_node.draw_arc(data["pos"], data["r"], 0.0, TAU, 56, Color(1, 1, 1, 0.62 if is_pressed else 0.48), 3.0 * s, true)
 		var label: String = data["label"]
-		var label_size: int = int(20.0 * s)
+		var label_size: int = int(26.0 * s)
 		var label_width: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
-		_draw_node.draw_string(font, data["pos"] + Vector2(-label_width * 0.5, label_size * 0.35), label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, Color(1, 1, 1, 0.9))
+		var at: Vector2 = data["pos"] + Vector2(-label_width * 0.5, label_size * 0.36)
+		_draw_node.draw_string_outline(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, int(5.0 * s), Color(0.03, 0.04, 0.06, 0.75))
+		_draw_node.draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, Color(1, 1, 1, 0.94))
 
 	if _hint_time > 0.0:
 		var alpha: float = clampf(_hint_time / 1.5, 0.0, 1.0)
