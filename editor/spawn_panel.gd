@@ -500,8 +500,20 @@ func _update_placing(pos: Vector2) -> void:
 	# object is hidden, so dragging it back in visibly takes it away again
 	# instead of dumping it on the ground behind the panel.
 	var inside: bool = _panel_rect.grow(4.0 * _ui_scale()).has_point(pos)
-	_place_inside = inside
-	if _place_prop_valid():
+	if inside != _place_inside:
+		_place_inside = inside
+		if _place_prop_valid():
+			_place_prop.visible = not inside
+		# The gizmo has to travel with the object. Hiding the prop but leaving
+		# the arrows standing in mid-air is exactly the ghost the eye catches.
+		if EditorTools != null:
+			if inside:
+				if EditorTools._selected == _place_prop:
+					EditorTools._select(null)
+			elif _place_prop_valid():
+				EditorTools._select(_place_prop)
+				EditorTools._on_button("move")
+	elif _place_prop_valid():
 		_place_prop.visible = not inside
 	if inside:
 		return
