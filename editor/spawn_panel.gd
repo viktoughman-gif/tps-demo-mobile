@@ -29,6 +29,8 @@ var _thumbs: Dictionary = {}
 var _thumb_queue: Array = []
 
 var _add_rect: Rect2 = Rect2()
+var _skin_rect: Rect2 = Rect2()
+const _skins = preload("res://player/character_skins.gd")
 var _panel_rect: Rect2 = Rect2()
 var _cards: Array = []
 var _thumb_size: float = 92.0
@@ -115,6 +117,8 @@ func _layout() -> void:
 	var size: Vector2 = get_viewport().get_visible_rect().size
 	var s: float = _ui_scale()
 	_add_rect = Rect2(Vector2(160.0 * s, 14.0 * s), Vector2(112.0 * s, 52.0 * s))
+	# Body swap lives next to the panel pills: one tap cycles the character skins.
+	_skin_rect = Rect2(Vector2(284.0 * s, 14.0 * s), Vector2(104.0 * s, 52.0 * s))
 
 	_gap = 10.0 * s
 	_header_h = 40.0 * s
@@ -323,6 +327,16 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 	var s: float = _ui_scale()
 	_finger_at = pos
 
+	if _skin_rect.grow(8.0 * s).has_point(pos):
+		# Cycle the body: the player controller keeps running untouched, only the
+		# drawn humanoid changes.
+		var sync: Node = get_tree().get_first_node_in_group(&"player_input_sync")
+		if sync != null and sync.get_parent() is Node3D:
+			_skins.cycle(sync.get_parent() as Node3D)
+		if _draw_node:
+			_draw_node.queue_redraw()
+		get_viewport().set_input_as_handled()
+		return
 	if _add_rect.grow(8.0 * s).has_point(pos):
 		_open = not _open
 		_add_touch = index
@@ -840,6 +854,7 @@ func _on_draw() -> void:
 	var s: float = _ui_scale()
 
 	_pill(_add_rect, "CLOSE" if _open else "ADD", _open, font, s)
+	_pill(_skin_rect, "SKIN", false, font, s)
 
 	if not _open:
 		return

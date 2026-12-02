@@ -15,6 +15,9 @@ enum Animations {
 }
 
 const BULLET_SCENE: PackedScene = preload("res://player/bullet/bullet.tscn")
+# Preloaded instead of relying on the global class cache: a freshly added script
+# has no entry there until the project is reimported, which broke the web build.
+const Skins = preload("res://player/character_skins.gd")
 const MOTION_INTERPOLATE_SPEED: float = 10.0
 const ROTATION_INTERPOLATE_SPEED: float = 10.0
 
@@ -169,6 +172,10 @@ func _ready() -> void:
 	# Pre-initialize orientation transform.
 	orientation = player_model.global_transform
 	orientation.origin = Vector3()
+	# Body is a separate concern from the controller: the skin registry can swap
+	# the whole humanoid without touching movement, the rig or the animation tree.
+	Skins.apply(self)
+
 	if not multiplayer.is_server():
 		set_process(false)
 
@@ -331,6 +338,20 @@ func apply_input(delta: float) -> void:
 		velocity.x = air_dir.x * FP_MOVE_SPEED
 		velocity.z = air_dir.z * FP_MOVE_SPEED
 	velocity += get_gravity() * delta
+	# Grounded on a slope: aim the speed along the surface instead of the flat, so
+	# running uphill is not eaten by gravity every frame. Without this the stock
+	# controller can only make progress on near-flat ground.
+	if is_on_floor():
+		var n: Vector3 = get_floor_normal()
+		var flat_speed: float = Vector2(velocity.x, velocity.z).length()
+		if flat_speed > 0.05 and n.y < 0.985:
+			var want: Vector3 = Vector3(velocity.x, 0.0, velocity.z) / flat_speed
+			var along: Vector3 = want - n * want.dot(n)
+			if along.length() > 0.001:
+				along = along.normalized()
+				velocity.x = along.x * flat_speed
+				velocity.z = along.z * flat_speed
+				velocity.y = along.y * flat_speed
 	set_velocity(velocity)
 	set_up_direction(Vector3.UP)
 	move_and_slide()

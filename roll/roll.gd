@@ -13,6 +13,7 @@ signal quit
 
 const PlayerScene: PackedScene = preload("res://player/player.tscn")
 const PropCatalog: GDScript = preload("res://sandbox/prop_catalog.gd")
+const Skins = preload("res://player/character_skins.gd")
 const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 
 # A quarter-pipe: the hill is the arc of a circle whose centre sits R = 6.5 m above the
@@ -512,6 +513,8 @@ func _build_racers() -> void:
 			robot.set_script(null)
 			robot.process_mode = Node.PROCESS_MODE_DISABLED
 			holder.add_child(robot)
+			# Same body as the player: the field should read as one species.
+			Skins.apply_to_model(robot)
 		var tag: Label3D = Label3D.new()
 		tag.text = "CPU %d" % (i + 1)
 		tag.font_size = 48
