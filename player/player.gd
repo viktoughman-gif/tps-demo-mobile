@@ -176,6 +176,18 @@ func _ready() -> void:
 	# Pre-initialize orientation transform.
 	orientation = player_model.global_transform
 	orientation.origin = Vector3()
+	# Frame budget readout, one per running scene. Every mode (level, sandbox, roll)
+	# gets the same four numbers, so a bad spot can be blamed on scripts, the solver
+	# or the phone's fill rate without guessing at it.
+	if get_tree() != null and get_tree().get_first_node_in_group(&"perf_overlay") == null:
+		var overlay: Control = preload("res://ui/perf_overlay.gd").new()
+		overlay.add_to_group(&"perf_overlay")
+		overlay.position = Vector2(212.0, 28.0)
+		var layer: CanvasLayer = CanvasLayer.new()
+		layer.layer = 40
+		get_tree().root.add_child(layer)
+		layer.add_child(overlay)
+
 	# Body is a separate concern from the controller: the skin registry can swap
 	# the whole humanoid without touching movement, the rig or the animation tree.
 	Skins.apply(self)
