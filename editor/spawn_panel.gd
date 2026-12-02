@@ -45,6 +45,8 @@ var _plus_rect: Rect2 = Rect2()
 # Placement: the object just dropped follows the finger until release.
 var _place_prop: Node3D = null   # object being dragged out of the catalog
 var _place_touch: int = -1
+var _place_card: Dictionary = {}  # which card is currently in hand
+var _place_inside: bool = false   # finger back over the list -> release cancels
 var _ghosts: Dictionary = {}  # online key -> placeholder box following the finger
 var _hold_t: float = 0.0
 var _pick: bool = false
@@ -355,28 +357,26 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		get_viewport().set_input_as_handled()
 		return
 
-	# The editor's mode bar (MOVE/ROTATE/SCALE/DEL) and MENU are not "outside":
-	# deleting a prop after a bad drag must not cost you the catalog position.
-	if EditorTools != null and EditorTools.owns_point(pos):
-		return
-
-	# Tap outside the panel closes the catalog, and is swallowed so it does not
-	# also select whatever sits behind the panel.
-	_open = false
-	get_viewport().set_input_as_handled()
+	# The editor's mode bar (MOVE/ROTATE/SCALE/DEL) and MENU are not "outside".
+	# Nothing here closes the catalog any more: dropping a prop and then tapping
+	# it to edit it must not throw away the list and the scroll position. The
+	# ADD pill at the top is the only way to close it.
 
 
 func _pointer_drag(index: int, pos: Vector2) -> void:
 	_finger_at = pos
 	if index == _press_touch:
 		_drag_finger = pos
-	if index == _place_touch and _place_prop != null and is_instance_valid(_place_prop):
-		_move_placed(pos)
+	if index == _place_touch:
+		_update_placing(pos)
 		get_viewport().set_input_as_handled()
 		return
 	if index == _press_touch and not _press_card.is_empty() and not _panel_rect.has_point(pos):
-		# Dragged a card out of the catalog: spawn it under the finger and keep it
-		# attached until release.
+		# A pressed card only becomes a drag-out once the finger has really left
+		# the press point. Scrolling the list with the thumb drifting past the
+		# panel edge used to spawn props by accident.
+		if pos.distance_to(_press_pos) < 26.0 * _ui_scale():
+			return
 		_begin_drag_out(pos)
 		get_viewport().set_input_as_handled()
 		return
@@ -391,8 +391,14 @@ func _pointer_drag(index: int, pos: Vector2) -> void:
 
 func _pointer_up(index: int) -> void:
 	if index == _place_touch:
+		var carrier: Node3D = _place_prop
+		var card: Dictionary = _place_card
+		var cancel: bool = _place_inside
 		_place_touch = -1
 		_place_prop = null
+		_place_card = {}
+		_place_inside = false
+		_finish_place(carrier, card, cancel)
 		return
 	if index == _press_touch:
 		var was: Dictionary = _press_card
@@ -454,9 +460,11 @@ func _begin_drag_out(pos: Vector2) -> void:
 		if ghost != null and is_instance_valid(ghost):
 			if ground != Vector3.INF:
 				ghost.global_position = Vector3(ground.x, ghost.global_position.y, ground.z)
-			EditorTools._select(ghost)
-			EditorTools._on_button("move")
+			# No gizmo on the placeholder: it only stands in for the download, and
+			# the real model gets selected once it lands.
 			_place_prop = ghost
+			_place_card = card
+			_place_inside = false
 			_place_touch = _press_touch
 			_press_touch = -1
 		else:
@@ -471,6 +479,8 @@ func _begin_drag_out(pos: Vector2) -> void:
 	if ground != Vector3.INF and prop != null:
 		prop.global_position = Vector3(ground.x, prop.global_position.y, ground.z)
 	_place_prop = prop
+	_place_card = card
+	_place_inside = false
 	_place_touch = _press_touch
 	_press_touch = -1
 
@@ -486,6 +496,41 @@ func _move_placed(pos: Vector2) -> void:
 	if ground == Vector3.INF or _place_prop == null or not is_instance_valid(_place_prop):
 		return
 	_place_prop.global_position = Vector3(ground.x, _place_prop.global_position.y, ground.z)
+
+
+func _update_placing(pos: Vector2) -> void:
+	# Release decides the outcome. While the finger is back over the list the
+	# object is hidden, so dragging it back in visibly takes it away again
+	# instead of dumping it on the ground behind the panel.
+	var inside: bool = _panel_rect.grow(4.0 * _ui_scale()).has_point(pos)
+	_place_inside = inside
+	if _place_prop_valid():
+		_place_prop.visible = not inside
+	if inside:
+		return
+	_move_placed(pos)
+
+
+func _finish_place(carrier: Node3D, card: Dictionary, cancel: bool) -> void:
+	if carrier == null or not is_instance_valid(carrier):
+		return
+	var key: String = str(card.get("key", ""))
+	var label: String = str(card.get("label", key))
+	var is_web: bool = bool(card.get("web", false))
+	if cancel:
+		if is_web:
+			_ghosts.erase(key)
+		carrier.queue_free()
+		return
+	if is_web:
+		# The placeholder stays exactly where the finger let go; the real model
+		# replaces it in place as soon as the download finishes.
+		_place_prop = null
+		if _remote_templates.has(key):
+			_spawn_web(key, label)
+		_request_web(key, label, str(card.get("path", "")))
+		return
+	_select_new(carrier)
 
 
 func _ground_xz(pos: Vector2) -> Vector3:
@@ -708,6 +753,10 @@ func _spawn_web(key: String, label: String) -> void:
 	var at: Vector3 = _drop_point()
 	var ghost: Variant = _ghosts.get(key, null)
 	if ghost is Node3D:
+		if is_instance_valid(ghost) and _place_prop == ghost:
+			# Still being dragged: swapping it out mid-drag is what made online
+			# models stop following the finger.
+			return
 		if is_instance_valid(ghost):
 			var g: Node3D = ghost as Node3D
 			at = g.global_position
