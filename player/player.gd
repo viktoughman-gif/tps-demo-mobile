@@ -84,6 +84,12 @@ func flash_impact(at: Vector3) -> void:
 
 
 func _process(delta: float) -> void:
+	# The cannon has its own trigger contract: held gathers energy, released fires.
+	if player_input.cannon_mode and player_input.cannon != null:
+		if player_input.shooting:
+			player_input.cannon.call(&"hold_charge")
+		else:
+			player_input.cannon.call(&"release_fire")
 	if _flash_energy > 0.0:
 		_flash_energy = maxf(0.0, _flash_energy - delta * 12.0)
 		if _flash_light != null:
@@ -348,6 +354,9 @@ func land() -> void:
 @rpc("call_local")
 func _try_fire() -> void:
 	if player_input.roll_mode:
+		return
+	# Inside the cannon pad the trigger belongs to the charged laser, not the rifle.
+	if player_input.cannon_mode:
 		return
 	if not player_input.shoot_unlocked:
 		return

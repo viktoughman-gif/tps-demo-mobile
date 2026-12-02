@@ -21,6 +21,7 @@ func _ready() -> void:
 	spawn_player()
 	build_props()
 	_build_shooting_zone()
+	_build_cannon_zone()
 
 
 func _build_environment() -> Environment:
@@ -124,6 +125,14 @@ func _build_shooting_zone() -> void:
 	zone.name = "ShootingZone"
 	zone.position = Vector3(-7.0, 0.0, 18.0)
 	add_child(zone)
+
+
+func _build_cannon_zone() -> void:
+	# The second pad hands over the red robots' charged laser instead of the gun.
+	var node: Node3D = (load("res://shooting/cannon_zone.gd") as GDScript).new() as Node3D
+	node.name = "CannonZone"
+	node.position = Vector3(7.0, 0.0, 18.0)
+	add_child(node)
 
 
 func spawn_player() -> void:

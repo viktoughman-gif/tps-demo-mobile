@@ -87,6 +87,9 @@ var roll_mode: bool = false
 # Firing lives in its own module: the gun only works while the player stands in the
 # shooting zone, every other stage keeps it off.
 var shoot_unlocked: bool = true
+# Handed over by CannonZone: the red robot laser is only live inside its pad.
+var cannon_mode: bool = false
+var cannon: Node = null
 
 # First-person eye point, relative to CameraRot (the head). Slightly in front of
 # the visor so the head mesh does not fill the view, close enough that the robot's
@@ -656,6 +659,13 @@ func _sync_viewmodel() -> void:
 
 func kick_recoil() -> void:
 	_recoil = 1.0
+
+
+func kick_cannon() -> void:
+	# The charged shot shoves the camera a little; the rifle keeps its old recoil.
+	var body: Node = get_parent()
+	if body != null and body.has_method(&"add_camera_shake_trauma"):
+		body.call(&"add_camera_shake_trauma", 5.0)
 
 
 func get_fp_forward() -> Vector3:
