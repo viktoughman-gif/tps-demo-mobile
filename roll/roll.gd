@@ -15,10 +15,10 @@ const PlayerScene: PackedScene = preload("res://player/player.tscn")
 const PropCatalog: GDScript = preload("res://sandbox/prop_catalog.gd")
 const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 
-# A short, steep hill: 6.5 m of drop crammed into 12 m of slope (28 degrees, was 15),
-# then a 66 m run-out. Steeper lip is the only way to make the props actually move on
-# a phone-sized course: roll acceleration is g*sin(theta)/(1+I/mr2), so doubling the
-# angle roughly doubles the launch speed.
+# A quarter-pipe: the hill is the arc of a circle whose centre sits R = 6.5 m above the
+# run-out, so the lip is vertical and the bottom meets the flat exactly. Nothing is
+# straight any more: an object dropped at the lip falls, then the surface rotates it
+# through 90 degrees of curvature and hands it to the run-out already spinning.
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
@@ -26,9 +26,9 @@ const TOP_Y: float = 6.5
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
-const SLOPE_END_Z: float = 12.0
+const SLOPE_END_Z: float = 6.5
 const SLOPE_DROP: float = 6.5
-const RUN_END_Z: float = 78.0
+const RUN_END_Z: float = 44.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
 
@@ -41,14 +41,14 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.10, "bounce": 0.20, "damping": 0.05},
-	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.10},
-	"barrel": {"mass": 2.4, "friction": 0.08, "bounce": 0.10, "damping": 0.04},
-	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.12},
-	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.22},
-	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.22},
-	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.16},
-	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.34}
+	"sphere": {"mass": 1.5, "friction": 0.10, "bounce": 0.20, "damping": 0.02},
+	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.05},
+	"barrel": {"mass": 2.4, "friction": 0.08, "bounce": 0.10, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.07},
+	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.13},
+	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.08},
+	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.10},
+	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.15}
 }
 
 var player: CharacterBody3D = null
@@ -59,6 +59,7 @@ var _marker: Node3D = null
 var _ghost: Node3D = null
 var _ghost_kind: String = ""
 var _drop_point: Vector3 = Vector3.ZERO
+var _track_physics: PhysicsMaterial = null
 
 var _round: int = 0
 var _wins: int = 0
@@ -158,6 +159,13 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	var body: StaticBody3D = StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
+	# Godot's default surface friction is 1.0, which brakes anything that lands on it;
+	# the track is ice on purpose, only the props' own tuning decides the distance.
+	if _track_physics == null:
+		_track_physics = PhysicsMaterial.new()
+		_track_physics.friction = 0.08
+		_track_physics.bounce = 0.0
+	body.physics_material_override = _track_physics
 	body.position = at
 	body.rotation = rot
 
@@ -166,6 +174,9 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	mesh.size = size
 	visual.mesh = mesh
 	visual.material_override = _track_material(color, 0.85)
+	# 22 arc chords + rails = 66 new casters; on the phone shadow atlas that turned the
+	# whole course into one black sheet, so the track is lit only.
+	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(visual)
 
 	var shape: CollisionShape3D = CollisionShape3D.new()
@@ -178,38 +189,49 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 
 
 func _surface_y(z: float) -> float:
-	# Height of the running surface at a given z: plateau, ramp, then the flat.
+	# Height of the running surface: plateau, then the quarter-pipe arc, then the flat.
 	if z <= SLOPE_START_Z:
 		return TOP_Y
-	if z >= SLOPE_END_Z:
+	var r: float = SLOPE_END_Z - SLOPE_START_Z
+	if z >= r:
 		return 0.0
-	return SLOPE_DROP * (1.0 - (z - SLOPE_START_Z) / (SLOPE_END_Z - SLOPE_START_Z))
+	var t: float = 1.0 - z / r
+	return TOP_Y - r * sqrt(maxf(0.0, 1.0 - t * t))
 
 
 func _build_track() -> void:
-	var drop: float = SLOPE_DROP
-	var dz: float = SLOPE_END_Z - SLOPE_START_Z
-	var length: float = sqrt(dz * dz + drop * drop)
-	var angle: float = atan2(drop, dz)
-	var normal: Vector3 = Vector3(0.0, cos(angle), sin(angle))
-	var mid: Vector3 = Vector3(0.0, drop * 0.5, (SLOPE_START_Z + SLOPE_END_Z) * 0.5)
-	var slope_center: Vector3 = mid - normal * 0.4
-	_make_slab(Vector3(HALF_W * 2.0, 0.8, length), slope_center, Vector3(angle, 0, 0), Color(0.42, 0.45, 0.52))
+	var r: float = SLOPE_END_Z - SLOPE_START_Z
+	var segs: int = 22
+	# The arc is drawn as short chords. 22 of them over 90 degrees is 4 degrees per
+	# facet, which rolls smoothly and still keeps the collision cheap.
+	for i in segs:
+		var t0: float = 1.0 - float(i) / float(segs)
+		var t1: float = 1.0 - float(i + 1) / float(segs)
+		var z0: float = r * (1.0 - t0)
+		var z1: float = r * (1.0 - t1)
+		var y0: float = TOP_Y - r * sqrt(maxf(0.0, 1.0 - t0 * t0))
+		var y1: float = TOP_Y - r * sqrt(maxf(0.0, 1.0 - t1 * t1))
+		var p0: Vector3 = Vector3(0.0, y0, z0)
+		var p1: Vector3 = Vector3(0.0, y1, z1)
+		var chord: Vector3 = p1 - p0
+		var length: float = chord.length()
+		var angle: float = atan2(-chord.y, chord.z)
+		var normal: Vector3 = Vector3(0.0, cos(angle), sin(angle))
+		var center: Vector3 = (p0 + p1) * 0.5 - normal * 0.4
+		_make_slab(Vector3(HALF_W * 2.0, 0.8, length + 0.03), center, Vector3(angle, 0, 0), Color(0.42, 0.45, 0.52))
+		_make_slab(Vector3(0.4, 1.8, length + 0.03), center + Vector3(HALF_W + 0.2, 0.55, 0.0), Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
+		_make_slab(Vector3(0.4, 1.8, length + 0.03), center + Vector3(-HALF_W - 0.2, 0.55, 0.0), Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
 
-	var run_len: float = RUN_END_Z - SLOPE_END_Z
-	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
-
-	# Side rails on both pieces, so a wild roll still stays on the clock.
-	_make_slab(Vector3(0.4, 1.8, length), slope_center + Vector3(HALF_W + 0.2, 0.55, 0.0) + normal * 0.9, Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
-	_make_slab(Vector3(0.4, 1.8, length), slope_center + Vector3(-HALF_W - 0.2, 0.55, 0.0) + normal * 0.9, Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
-	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(HALF_W + 0.2, 0.9, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
-	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(-HALF_W - 0.2, 0.9, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+	var run_len: float = RUN_END_Z - r
+	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, r + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
+	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(HALF_W + 0.2, 0.9, r + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(-HALF_W - 0.2, 0.9, r + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
 
 	# Ground below and around the track, so the sides never read as empty void.
 	var ground: StaticBody3D = StaticBody3D.new()
 	ground.collision_layer = 1
 	ground.collision_mask = 0
-	ground.position = Vector3(0.0, -1.4, SLOPE_END_Z + 30.0)
+	ground.position = Vector3(0.0, -1.4, r + 30.0)
 	var ground_visual: MeshInstance3D = MeshInstance3D.new()
 	var ground_mesh: PlaneMesh = PlaneMesh.new()
 	ground_mesh.size = Vector2(600.0, 500.0)
@@ -228,7 +250,7 @@ func _build_track() -> void:
 
 
 func _build_marks() -> void:
-	var z: float = 30.0
+	var z: float = 8.0
 	while z <= RUN_END_Z - 8.0:
 		var stripe: MeshInstance3D = MeshInstance3D.new()
 		var mesh: BoxMesh = BoxMesh.new()
@@ -736,7 +758,8 @@ func _aim_point() -> Vector3:
 		if not found:
 			focus = Vector3(origin.x + dir.x * 12.0, 0.0, origin.z + dir.z * 12.0)
 	focus.x = clampf(focus.x, -HALF_W + 1.0, HALF_W - 1.0)
-	focus.z = clampf(focus.z, 5.0, 11.0)
+	# A quarter-pipe has no useful depth to aim into: everything is released at the lip.
+	focus.z = clampf(focus.z, 0.35, 2.4)
 	return Vector3(focus.x, _surface_y(focus.z) + DROP_HEIGHT, focus.z)
 
 
@@ -757,7 +780,7 @@ func _drop_all() -> void:
 	for i in AI_COUNT:
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
 		var lane: float = -3.6 + 2.4 * float(i)
-		var at: Vector3 = Vector3(lane, _surface_y(3.2) + DROP_HEIGHT, 3.2)
+		var at: Vector3 = Vector3(lane, _surface_y(0.35) + DROP_HEIGHT, 0.35)
 		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, at)
 		_racers.append(rec)
 	_update_hud()
@@ -806,6 +829,9 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.mass = float(tuning["mass"])
 	body.linear_damp = float(tuning["damping"])
 	body.angular_damp = 0.12
+	# Props are 1-3 kg toys on a 6.5 m ramp; without extra gravity they read as
+	# floaty. This only touches the racers, never the player's jump.
+	body.gravity_scale = 1.8
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at

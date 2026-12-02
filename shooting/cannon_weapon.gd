@@ -16,6 +16,7 @@ const RANGE: float = 400.0
 var player_input: Node = null
 
 var _pivot: Node3D = null
+var _beam_root: Node3D = null
 var _beam: MeshInstance3D = null
 var _muzzle: MeshInstance3D = null
 var _mat: ShaderMaterial = null
@@ -37,29 +38,18 @@ func _build() -> void:
 	_pivot.name = "CannonPivot"
 	add_child(_pivot)
 
-	# The enemy beam mesh needs its shader animated by their AnimationPlayer, which is
-	# not available here, so the player version is a plain emissive cylinder: same
-	# silhouette (thin, hot, red), zero shader state to keep in sync.
-	var cyl: CylinderMesh = CylinderMesh.new()
-	cyl.top_radius = 0.10
-	cyl.bottom_radius = 0.14
-	cyl.height = 1.0
-	cyl.radial_segments = 8
-	cyl.rings = 1
-	var beam_mat: StandardMaterial3D = StandardMaterial3D.new()
-	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	beam_mat.albedo_color = Color(1.0, 0.26, 0.14, 1.0)
-	beam_mat.emission_enabled = true
-	beam_mat.emission = Color(1.0, 0.34, 0.16)
-	beam_mat.emission_energy_multiplier = 4.0
-	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_beam = MeshInstance3D.new()
-	_beam.mesh = cyl
-	_beam.material_override = beam_mat
-	_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_beam.visible = false
-	_pivot.add_child(_beam)
+	# The enemy raymesh is driven by their AnimationPlayer (traversal_scale grows the
+	# beam, energy the glow); outside that animation it renders as nothing at all.
+	# So the player version is built the same way by hand: three nested cylinders -
+	# a white-hot core, a red body and a wide additive halo - stretched to the hit
+	# distance. That reads as the robots' beam on a phone without any shader state.
+	_beam_root = Node3D.new()
+	_beam_root.name = "BeamRoot"
+	_beam_root.visible = false
+	_pivot.add_child(_beam_root)
+	_add_beam_layer(0.042, Color(1.0, 0.94, 0.86, 1.0), 14.0, 1.0, false)
+	_add_beam_layer(0.115, Color(1.0, 0.24, 0.10, 1.0), 5.0, 1.0, false)
+	_add_beam_layer(0.30, Color(1.0, 0.16, 0.06, 0.45), 1.6, 0.45, true)
 
 	_muzzle = MeshInstance3D.new()
 	_muzzle.mesh = load("res://enemies/red_robot/laser/circle.mesh")
@@ -82,18 +72,41 @@ func _build() -> void:
 	_clip(0.0)
 
 
+func _add_beam_layer(radius: float, color: Color, energy: float, alpha: float, additive: bool) -> void:
+	var cyl: CylinderMesh = CylinderMesh.new()
+	cyl.top_radius = radius * 0.55
+	cyl.bottom_radius = radius
+	cyl.height = 1.0
+	cyl.radial_segments = 10
+	cyl.rings = 1
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(color.r, color.g, color.b, alpha)
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = energy
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if additive:
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = cyl
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = Vector3(0.0, 0.5, 0.0)
+	_beam_root.add_child(mi)
+
+
 func _clip(length: float) -> void:
-	# A 1 m cylinder stretched to the measured distance, growing out of the muzzle.
-	if _beam == null:
+	# 1 m cylinders stretched to the measured distance, growing out of the muzzle.
+	if _beam_root == null:
 		return
-	var l: float = maxf(0.05, length)
-	_beam.scale = Vector3(1.0, l, 1.0)
-	_beam.position = Vector3(0.0, l * 0.5, 0.0)
+	_beam_root.scale = Vector3(1.0, maxf(0.05, length), 1.0)
 
 
 func _thick(value: float) -> void:
-	if _beam != null:
-		_beam.visible = value > 0.01
+	if _beam_root != null:
+		_beam_root.visible = value > 0.01
 
 
 func _player() -> Node3D:
@@ -113,13 +126,11 @@ func _muzzle_point() -> Vector3:
 
 
 func _aim_dir(origin: Vector3) -> Vector3:
-	if player_input != null and player_input.get(&"shoot_target") != null:
-		var target: Vector3 = player_input.get(&"shoot_target")
-		var d: Vector3 = target - origin
-		if d.length() > 0.01:
-			return d.normalized()
-	if player_input != null and player_input.has_method(&"get_fp_forward"):
-		return player_input.get_fp_forward()
+	# Always straight out of the camera, whichever view is active: shoot_target is only
+	# refreshed while aiming, and using it stale sent the beam off behind the player.
+	if player_input != null and player_input.has_method(&"get_camera_base_quaternion"):
+		var b: Basis = Basis(player_input.get_camera_base_quaternion())
+		return -b.z.normalized()
 	return -global_transform.basis.z
 
 
@@ -198,7 +209,7 @@ func _process(delta: float) -> void:
 		_cool -= delta
 	if _beam_life > 0.0:
 		_beam_life -= delta
-		if _beam_life <= 0.0 and _beam != null:
+		if _beam_life <= 0.0 and _beam_root != null:
 			_thick(0.0)
 	if _holding:
 		# Charging shows a short pilot beam that grows with the gathered energy.
