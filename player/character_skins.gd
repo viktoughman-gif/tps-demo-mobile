@@ -15,8 +15,10 @@ const SKIN_CHUNKY: String = "chunky"
 # add another entry here (id -> label + glb url) and it shows up in the picker.
 const REMOTE_DIR: String = "user://skins"
 const REMOTE: Dictionary = {
-	"cesiumman": {"label": "CESIUM", "url": "https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CesiumMan/glTF-Binary/CesiumMan.glb"},
-	"figure": {"label": "FIGURE", "url": "https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/RiggedFigure/glTF-Binary/RiggedFigure.glb"},
+	# Kept empty on purpose. A foreign rig can only follow our animation after a
+	# per-model calibration pass; until one exists for a given download, offering the
+	# chip means offering a body that either walks on its own clip or stands in a
+	# T-pose, which is worse than not having it.
 }
 
 static var current: String = SKIN_ROBOT

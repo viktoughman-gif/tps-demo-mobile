@@ -80,6 +80,8 @@ var _lift_label: Label3D = null
 
 var _hud: CanvasLayer = null
 var _round_label: Label = null
+var _perf_label: Label = null
+var _perf_t: float = 0.0
 var _hint_label: Label = null
 var _armed_label: Label = null
 var _board_rows: Array = []
@@ -564,6 +566,19 @@ func _build_hud() -> void:
 	_round_label.add_theme_constant_override("shadow_offset_y", 2)
 	_round_label.add_theme_constant_override("outline_size", 7)
 	_round_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.85))
+	# Frame budget readout, top left. Small and dim until something goes wrong in the
+	# field, then it is the only number worth having: it separates "the phone is
+	# drawing too much" from "a script is burning the frame".
+	_perf_label = Label.new()
+	_perf_label.add_theme_font_size_override("font_size", 20)
+	_perf_label.add_theme_color_override("font_color", Color(0.72, 0.86, 1.0, 0.75))
+	_perf_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.85))
+	_perf_label.add_theme_constant_override("outline_size", 5)
+	_perf_label.position = Vector2(212.0, 30.0)
+	_perf_label.size = Vector2(360.0, 30.0)
+	_perf_label.text = ""
+	root.add_child(_perf_label)
+
 	_round_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	_round_label.offset_top = 20
 	_round_label.offset_bottom = 70
@@ -1083,6 +1098,16 @@ func _restart_match() -> void:
 
 
 func _process(delta: float) -> void:
+	_perf_t = float(_perf_t) + delta
+	if _perf_t > 0.5:
+		_perf_t = 0.0
+		if _perf_label != null:
+			var proc_ms: float = Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+			var phys_ms: float = Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+			var calls: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+			_perf_label.text = "FPS %d  PROC %dms  PHYS %dms  DC %d" % [
+				int(Engine.get_frames_per_second()), int(proc_ms), int(phys_ms), calls
+			]
 	if input_sync != null:
 		input_sync.aiming = false
 
