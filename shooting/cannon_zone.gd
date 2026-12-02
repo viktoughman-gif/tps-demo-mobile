@@ -121,3 +121,6 @@ func _set_unlocked(value: bool) -> void:
 			holder.add_child(_weapon)
 			_player_input.set(&"cannon", _weapon)
 	_player_input.set(&"cannon_mode", value)
+	# The touch layer hides the AIM button unless the gun is unlocked, and this pad has
+	# to count as unlocked too, otherwise the cannon can never be aimed.
+	_player_input.set(&"shoot_unlocked", value)

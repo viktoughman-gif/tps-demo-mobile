@@ -268,8 +268,22 @@ func _make_item_visual(kind: String) -> Node3D:
 		holder.add_child(node)
 		node.position = -center
 		_strip_physics(node)
+		_strip_extras(node)
 		_no_shadow(node)
 	return holder
+
+
+func _strip_extras(node: Node) -> void:
+	# A display copy is lit and shaded, never simulated. The robot model alone ships an
+	# OmniLight3D and nine particle systems: the light re-shades every pixel within its
+	# radius (so the framerate collapses exactly when a prop fills the screen) and the
+	# particles keep emitting for nothing. Drop all of it from the visual copy.
+	for child in node.get_children():
+		if child is Light3D or child is GPUParticles3D or child is CPUParticles3D \
+				or child is AudioStreamPlayer3D or child is AnimationPlayer:
+			child.queue_free()
+			continue
+		_strip_extras(child)
 
 
 func _no_shadow(node: Node) -> void:
