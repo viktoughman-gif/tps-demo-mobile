@@ -544,8 +544,9 @@ func _apply_drag(screen_pos: Vector2) -> void:
 			point = _ground_point(screen_pos, plane_y)
 			rest_y = plane_y - float(_drag.get("lift", 0.0))
 		else:
-			# The prop's origin is its bottom, so the holder rests exactly on the hit point.
-			rest_y = point.y
+			# Downloaded models have their origin at the bottom; primitives carry the
+			# gap in `floor_offset`, otherwise they sink to their waist.
+			rest_y = point.y + float(_selected.get_meta(&"floor_offset", 0.0))
 		if point == Vector3.INF:
 			return
 		var grab_offset: Vector3 = _drag["offset"]

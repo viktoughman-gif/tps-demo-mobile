@@ -31,6 +31,7 @@ var _thumb_queue: Array = []
 var _add_rect: Rect2 = Rect2()
 var _skin_rect: Rect2 = Rect2()
 const _skins = preload("res://player/character_skins.gd")
+var _skin_open: bool = false
 var _panel_rect: Rect2 = Rect2()
 var _cards: Array = []
 var _thumb_size: float = 92.0
@@ -328,15 +329,22 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 	_finger_at = pos
 
 	if _skin_rect.grow(8.0 * s).has_point(pos):
-		# Cycle the body: the player controller keeps running untouched, only the
-		# drawn humanoid changes.
-		var sync: Node = get_tree().get_first_node_in_group(&"player_input_sync")
-		if sync != null and sync.get_parent() is Node3D:
-			_skins.cycle(sync.get_parent() as Node3D)
+		# Open a picker instead of swapping blindly: four bodies on show, tap one.
+		_skin_open = not _skin_open
 		if _draw_node:
 			_draw_node.queue_redraw()
 		get_viewport().set_input_as_handled()
 		return
+	if _skin_open:
+		for i in _skins.available.size():
+			if _skin_chip_rect(i, s).grow(4.0 * s).has_point(pos):
+				var sync: Node = get_tree().get_first_node_in_group(&"player_input_sync")
+				if sync != null and sync.get_parent() is Node3D:
+					_skins.apply(sync.get_parent() as Node3D, str(_skins.available[i]))
+				if _draw_node:
+					_draw_node.queue_redraw()
+				get_viewport().set_input_as_handled()
+				return
 	if _add_rect.grow(8.0 * s).has_point(pos):
 		_open = not _open
 		_add_touch = index
@@ -537,7 +545,8 @@ func _move_placed(pos: Vector2) -> void:
 	# Sit the prop on whatever is under the finger. Keeping the old Y is what made
 	# every dragged model hover a hand's height above the floor.
 	var surface: Vector3 = EditorTools._surface_under(pos, _place_prop) if EditorTools != null else Vector3.INF
-	var rest_y: float = surface.y if surface != Vector3.INF else _place_prop.global_position.y
+	var offset: float = float(_place_prop.get_meta(&"floor_offset", 0.0))
+	var rest_y: float = surface.y + offset if surface != Vector3.INF else _place_prop.global_position.y
 	_place_prop.global_position = Vector3(ground.x, rest_y, ground.z)
 
 
@@ -643,7 +652,15 @@ func _drop_point() -> Vector3:
 	var player: Node3D = _player()
 	if player != null:
 		origin = player.global_position + _list_forward.normalized() * 7.5
-	return Vector3(origin.x, 0.0, origin.z)
+	# Drop onto the real deck under the point, not onto y=0: the sandbox floor sits
+	# a little above zero and a hard-coded 0 buried every primitive half-way.
+	var drop_y: float = 0.0
+	var params: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin + Vector3(0, 8, 0), origin + Vector3(0, -8, 0))
+	params.collision_mask = 1
+	var hit: Dictionary = get_viewport().world_3d.direct_space_state.intersect_ray(params)
+	if not hit.is_empty():
+		drop_y = (hit["position"] as Vector3).y
+	return Vector3(origin.x, drop_y, origin.z)
 
 
 func _select_new(prop: Node3D) -> void:
@@ -854,7 +871,19 @@ func _on_draw() -> void:
 	var s: float = _ui_scale()
 
 	_pill(_add_rect, "CLOSE" if _open else "ADD", _open, font, s)
-	_pill(_skin_rect, "SKIN", false, font, s)
+	_pill(_skin_rect, "SKIN", _skin_open, font, s)
+
+	if _skin_open:
+		# One row of bodies: the selected one is lit, the rest are neutral.
+		for i in _skins.available.size():
+			var skin_id: String = str(_skins.available[i])
+			var chip: Rect2 = _skin_chip_rect(i, s)
+			var chosen: bool = skin_id == str(_skins.current)
+			_draw_node.draw_rect(chip, Color(0.52, 0.27, 0.08, 0.96) if chosen else Color(0.09, 0.11, 0.16, 0.96))
+			_draw_node.draw_rect(chip, Color(1.0, 0.72, 0.36, 0.95) if chosen else Color(1, 1, 1, 0.20), false, 2.0)
+			var chip_font: int = int(19.0 * s)
+			var label: String = skin_id.to_upper()
+			_draw_node.draw_string(font, chip.position + Vector2(14.0 * s, chip.size.y * 0.5 + chip_font * 0.36), label, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_font, Color(1.0, 0.92, 0.80, 0.98) if chosen else Color(0.88, 0.92, 1.0, 0.92))
 
 	if not _open:
 		return
@@ -971,6 +1000,10 @@ func _on_draw() -> void:
 				pv_w = font.get_string_size(pl, HORIZONTAL_ALIGNMENT_LEFT, -1, pf).x
 			_draw_node.draw_string(font, pr.position + Vector2((pr.size.x - pv_w) * 0.5, pr.size.y * 0.5 + pf * 0.34), pl, HORIZONTAL_ALIGNMENT_LEFT, -1, pf, Color(1, 1, 1, 0.95))
 
+
+
+func _skin_chip_rect(i: int, s: float) -> Rect2:
+	return Rect2(Vector2(284.0 * s + float(i) * 118.0 * s, 74.0 * s), Vector2(112.0 * s, 46.0 * s))
 
 
 func _pill(rect: Rect2, text: String, lit: bool, font: Font, s: float) -> void:

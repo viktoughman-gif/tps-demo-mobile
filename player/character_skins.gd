@@ -8,9 +8,19 @@ extends RefCounted
 
 const SKIN_ROBOT: String = "robot"
 const SKIN_DUMMY: String = "dummy"
+const SKIN_BLOCKY: String = "blocky"
+const SKIN_CHUNKY: String = "chunky"
 
-static var current: String = SKIN_DUMMY
-static var available: Array = [SKIN_ROBOT, SKIN_DUMMY]
+static var current: String = SKIN_ROBOT
+static var available: Array = [SKIN_ROBOT, SKIN_DUMMY, SKIN_BLOCKY, SKIN_CHUNKY]
+
+# Style table for the primitive bodies: how fat the limbs are, how big the head is
+# and whether the limbs are boxes (Roblox-ish) or capsules (soft dummy).
+const STYLES: Dictionary = {
+	"dummy": {"limb": 1.0, "head": 0.118, "box": false, "skin": Color(0.94, 0.94, 0.95)},
+	"blocky": {"limb": 1.35, "head": 0.135, "box": true, "skin": Color(0.86, 0.88, 0.92)},
+	"chunky": {"limb": 1.5, "head": 0.165, "box": false, "skin": Color(0.97, 0.95, 0.90)},
+}
 
 # Joint pairs turned into rounded white limbs, measured from the rig's own rest
 # pose so any humanoid body reads correctly without hand-tuning numbers.
@@ -41,8 +51,8 @@ static func apply(player: Node3D, id: String = "") -> void:
 		return
 	_clear_dummy(skel)
 	_set_original_visible(model, want == SKIN_ROBOT)
-	if want == SKIN_DUMMY:
-		_build_dummy(skel)
+	if STYLES.has(want):
+		_build_dummy(skel, str(want))
 	current = want
 
 
@@ -56,8 +66,8 @@ static func apply_to_model(model_root: Node3D) -> void:
 		return
 	_clear_dummy(skel)
 	_set_original_visible(model_root, current == SKIN_ROBOT)
-	if current == SKIN_DUMMY:
-		_build_dummy(skel)
+	if STYLES.has(current):
+		_build_dummy(skel, str(current))
 
 
 static func cycle(player: Node3D) -> String:
@@ -100,23 +110,28 @@ static func _clear_dummy(skel: Skeleton3D) -> void:
 			c.queue_free()
 
 
-static func _material() -> StandardMaterial3D:
+static func _material(tint: Color = Color(0.94, 0.94, 0.95)) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	# Plain matte white, the same look as a blank humanoid: no texture, no specular
 	# highlights, so the silhouette reads on its own.
-	mat.albedo_color = Color(0.94, 0.94, 0.95)
+	mat.albedo_color = tint
 	mat.roughness = 0.85
 	mat.metallic = 0.0
 	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	return mat
 
 
-static func _build_dummy(skel: Skeleton3D) -> void:
+static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> void:
+	var st: Dictionary = STYLES.get(style_id, STYLES[SKIN_DUMMY])
+	var limb_scale: float = float(st["limb"])
+	var boxes: bool = bool(st["box"])
+	var tint: Color = st["skin"]
+	var mat: StandardMaterial3D = _material(tint)
 
 	for entry in LIMBS:
 		var a_name: String = str(entry[0])
 		var b_name: String = str(entry[1])
-		var radius: float = float(entry[2])
+		var radius: float = float(entry[2]) * limb_scale
 		var ia: int = skel.find_bone(a_name)
 		var ib: int = skel.find_bone(b_name)
 		if ia < 0 or ib < 0:
@@ -129,14 +144,20 @@ static func _build_dummy(skel: Skeleton3D) -> void:
 		var seg_len: float = delta.length()
 		if seg_len < 0.02:
 			continue
-		var cap: CapsuleMesh = CapsuleMesh.new()
-		cap.radius = radius
-		cap.height = maxf(seg_len, radius * 2.0)
-		cap.radial_segments = 14
-		cap.rings = 6
+		var mesh: Mesh = CapsuleMesh.new()
+		if boxes:
+			var bm: BoxMesh = BoxMesh.new()
+			bm.size = Vector3(radius * 1.8, seg_len + radius * 0.6, radius * 1.8)
+			mesh = bm
+		else:
+			var cap: CapsuleMesh = mesh as CapsuleMesh
+			cap.radius = radius
+			cap.height = maxf(seg_len, radius * 2.0)
+			cap.radial_segments = 14
+			cap.rings = 6
 		var mi: MeshInstance3D = MeshInstance3D.new()
-		mi.mesh = cap
-		mi.material_override = _material()
+		mi.mesh = mesh
+		mi.material_override = mat
 		mi.set_meta(&"skin_dummy", true)
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		var dir: Vector3 = delta.normalized()
@@ -148,15 +169,15 @@ static func _build_dummy(skel: Skeleton3D) -> void:
 
 	# One box for the whole trunk: stacking capsules up the spine read as a
 	# snowman, a single slab reads as a body.
-	_torso(skel)
+	_torso(skel, mat)
 
 	# Head and hands: spheres read as a blank mannequin head without any face.
-	_sphere(skel, "head.001", Vector3(0.0, 0.105, 0.0), 0.118)
-	_sphere(skel, "hand.L", Vector3.ZERO, 0.052)
-	_sphere(skel, "hand.R", Vector3.ZERO, 0.052)
+	_sphere(skel, "head.001", Vector3(0.0, 0.105, 0.0), float(st["head"]), mat)
+	_sphere(skel, "hand.L", Vector3.ZERO, 0.052 * limb_scale, mat)
+	_sphere(skel, "hand.R", Vector3.ZERO, 0.052 * limb_scale, mat)
 
 
-static func _torso(skel: Skeleton3D) -> void:
+static func _torso(skel: Skeleton3D, mat: StandardMaterial3D) -> void:
 	var ih: int = skel.find_bone("hips")
 	var ic: int = skel.find_bone("chest")
 	if ih < 0 or ic < 0:
@@ -171,7 +192,7 @@ static func _torso(skel: Skeleton3D) -> void:
 	box.size = Vector3(0.34, span.length() + 0.10, 0.21)
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = box
-	mi.material_override = _material()
+	mi.material_override = mat
 	mi.set_meta(&"skin_dummy", true)
 	var dir: Vector3 = span.normalized()
 	var basis: Basis = Basis.IDENTITY
@@ -190,7 +211,7 @@ static func _attach(skel: Skeleton3D, bone: String, item: Node3D) -> void:
 	att.add_child(item)
 
 
-static func _sphere(skel: Skeleton3D, bone: String, at: Vector3, radius: float) -> void:
+static func _sphere(skel: Skeleton3D, bone: String, at: Vector3, radius: float, mat: StandardMaterial3D) -> void:
 	if skel.find_bone(bone) < 0:
 		return
 	var ball: SphereMesh = SphereMesh.new()
@@ -200,7 +221,7 @@ static func _sphere(skel: Skeleton3D, bone: String, at: Vector3, radius: float) 
 	ball.rings = 10
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = ball
-	mi.material_override = _material()
+	mi.material_override = mat
 	mi.set_meta(&"skin_dummy", true)
 	mi.position = at
 	_attach(skel, bone, mi)

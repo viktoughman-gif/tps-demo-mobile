@@ -23,11 +23,15 @@ const ROTATION_INTERPOLATE_SPEED: float = 10.0
 
 const MIN_AIRBORNE_TIME: float = 0.1
 const JUMP_SPEED: float = 6.4
+const CLIMB_SPEED: float = 2.6
 # Walking speed in first person, where the body is driven by the stick instead of
 # the animation's root motion.
 const FP_MOVE_SPEED: float = 4.2
 
 var airborne_time: float = 100.0
+# Climb assist state: pushing into a face that refuses the walk gets a short
+# burst of lift, which is what makes 80-89° ramps climbable at all.
+var _climb_hold: float = 0.0
 
 var orientation := Transform3D()
 var root_motion := Transform3D()
@@ -341,6 +345,11 @@ func apply_input(delta: float) -> void:
 	# Grounded on a slope: aim the speed along the surface instead of the flat, so
 	# running uphill is not eaten by gravity every frame. Without this the stock
 	# controller can only make progress on near-flat ground.
+	# Blocked while still asking to walk: the surface ahead is too steep for the
+	# projected speed alone, so lift the body along it for a moment.
+	if _climb_hold > 0.0 and not player_input.roll_mode and velocity.y <= 0.2:
+		velocity.y = CLIMB_SPEED
+		_climb_hold -= delta
 	if is_on_floor():
 		var n: Vector3 = get_floor_normal()
 		var flat_speed: float = Vector2(velocity.x, velocity.z).length()
@@ -356,6 +365,13 @@ func apply_input(delta: float) -> void:
 	set_up_direction(Vector3.UP)
 	move_and_slide()
 	_unstick_if_wedged(delta)
+	# Detect the "walking into a wall" case from the physics result rather than a
+	# guess: asked for speed but got almost none back.
+	if not player_input.roll_mode and airborne_time < MIN_AIRBORNE_TIME:
+		var asked: float = Vector2(velocity.x, velocity.z).length()
+		var got: float = Vector2(get_real_velocity().x, get_real_velocity().z).length()
+		if asked > 0.8 and got < asked * 0.45:
+			_climb_hold = 0.45
 
 	orientation.origin = Vector3() # Clear accumulated root motion displacement (was applied to speed).
 	orientation = orientation.orthonormalized() # Orthonormalize orientation.

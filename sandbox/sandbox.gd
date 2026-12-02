@@ -195,8 +195,12 @@ func _make_prop(kind: String, at: Vector3, color: Color, label: String, index: i
 	collider.position = aabb.position + aabb.size * 0.5
 	body.add_child(collider)
 
-	# Drop the prop so its lowest point sits on the floor.
-	body.position = Vector3(at.x, -aabb.position.y, at.z)
+	# Drop the prop so its lowest point sits on the floor, and remember the gap
+	# between the node origin and the mesh bottom: dragging sets only the origin,
+	# so without this every primitive ended up half buried on release.
+	var floor_offset: float = -aabb.position.y
+	body.set_meta(&"floor_offset", floor_offset)
+	body.position = Vector3(at.x, at.y + floor_offset, at.z)
 	props_root.add_child(body)
 	return body
 
@@ -233,7 +237,7 @@ func spawn_item(kind: String, at: Vector3) -> Node3D:
 func _spawn_model(path: String, label: String, at: Vector3, size: Vector3, center_y: float) -> Node3D:
 	var holder: Node3D = Node3D.new()
 	holder.name = "Spawned_%d" % _prop_counter
-	holder.position = Vector3(at.x, 0.0, at.z)
+	holder.position = Vector3(at.x, at.y, at.z)
 	holder.add_to_group(&"editor_prop")
 	holder.set_meta(&"editor_label", label)
 	# The gizmo sits on the props origin, which is the floor for a spawned model.
