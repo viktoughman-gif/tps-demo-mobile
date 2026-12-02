@@ -188,16 +188,10 @@ func _pack_rows(items: Array, y: float, _title: String) -> float:
 
 
 func _process(_delta: float) -> void:
-	if _open and _press_touch >= 0 and not _place_prop_valid():
-		if _scroll_moved < 10.0:
-			_hold_t += _delta
-			if _hold_t > 0.30 and not _pick:
-				# Press-and-hold lifts the card straight into the world, so the
-				# drag never has to fight the list's scroll or the panel bounds.
-				_pick = true
-				_begin_drag_out(_drag_finger)
-		else:
-			_hold_t = 0.0
+	# No press-and-hold-to-lift: resting a finger on a card for a third of a second
+	# used to yank the card into the world and kill the scroll, which is exactly
+	# what made the list feel unscrollable. Dragging a card out now needs a real
+	# drag past the panel edge.
 	if not _active():
 		_open = false
 		_scroll_drag = -1

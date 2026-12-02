@@ -455,7 +455,8 @@ func _build_racers() -> void:
 		holder.name = "Opponent%d" % (i + 1)
 		var lane_x: float = (float(i) - float(AI_COUNT - 1) * 0.5) * 4.8
 		holder.position = Vector3(lane_x, TOP_Y, -6.2)
-		holder.rotation_degrees = Vector3(0, 180, 0)
+		# Facing the ramp, same as the player: 180 turned them all away from it.
+		holder.rotation_degrees = Vector3.ZERO
 		add_child(holder)
 		var robot: Node3D = PLAYER_MODEL_SCENE.instantiate() as Node3D
 		if robot != null:
