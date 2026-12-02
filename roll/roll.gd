@@ -501,11 +501,11 @@ func _build_racers() -> void:
 	for i in AI_COUNT:
 		var holder: Node3D = Node3D.new()
 		holder.name = "Opponent%d" % (i + 1)
-		holder.position = Vector3(-(HALF_W + 0.2), 1.8, 7.0 + float(i) * 3.6)
-		# Facing down the run, turned a little into the lane so they read as watching
-		# the balls instead of presenting their backs to the camera.
-		holder.rotation_degrees = Vector3(0.0, -22.0, 0.0)
-		holder.set_meta(&"base_y", 1.8)
+		holder.position = Vector3((float(i) - 1.0) * 3.9, TOP_Y, -0.7)
+		# Back on the platform where they read as the field, in one even row on the
+		# lip, all facing down the ramp.
+		holder.rotation_degrees = Vector3.ZERO
+		holder.set_meta(&"base_y", TOP_Y)
 		add_child(holder)
 		var robot: Node3D = PLAYER_MODEL_SCENE.instantiate() as Node3D
 		if robot != null:
@@ -514,8 +514,8 @@ func _build_racers() -> void:
 			holder.add_child(robot)
 		var tag: Label3D = Label3D.new()
 		tag.text = "CPU %d" % (i + 1)
-		tag.font_size = 64
-		tag.pixel_size = 0.005
+		tag.font_size = 48
+		tag.pixel_size = 0.0052
 		tag.modulate = Color(1.0, 0.72, 0.35)
 		tag.outline_size = 14
 		tag.outline_modulate = Color(0.05, 0.04, 0.04, 0.95)
@@ -523,7 +523,7 @@ func _build_racers() -> void:
 		# mirrored, which is why CRATE/CPU came out backwards in the last pass.
 		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		tag.no_depth_test = true
-		tag.position = Vector3(0, 2.9, 0)
+		tag.position = Vector3(0, 2.45, 0)
 		holder.add_child(tag)
 
 	_rollers_root = Node3D.new()
@@ -905,6 +905,8 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 
 	var visual: Node3D = _make_item_visual(id)
 	body.add_child(visual)
+	var box: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
+	var tag_lift: float = maxf(box.size.y * 0.5, 0.5) + 0.95
 
 	for entry in _true_shapes(id):
 		var shape: CollisionShape3D = CollisionShape3D.new()
@@ -923,6 +925,11 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# the live distance, so a field of anonymous crates still reads as a race.
 	var tag: Label3D = Label3D.new()
 	tag.name = "Tag"
+	# Parked in world space above the prop instead of parented to the tumbling
+	# rigid body: as a child it swung around the object every revolution, so it
+	# never sat "over its head" the way a studio billboard does.
+	_rollers_root.add_child(tag)
+	tag.set_meta(&"owner_body", body.get_instance_id())
 	# The board has to be readable at a glance while things are moving: big type,
 	# heavy dark outline, bright owner colour.
 	tag.font_size = 96
@@ -933,8 +940,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	tag.no_depth_test = true
 	tag.modulate = Color(1.0, 0.88, 0.30) if racer_name == "YOU" else Color(0.55, 0.92, 1.0)
 	tag.text = racer_name
-	tag.position = Vector3(0.0, 1.7, 0.0)
-	body.add_child(tag)
+	tag.position = at + Vector3(0.0, tag_lift, 0.0)
 
 	var rec: Dictionary = {
 		"name": racer_name,
@@ -946,7 +952,8 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 		"done": false,
 		"age": 0.0,
 		"still": 0.0,
-		"player": racer_name == "YOU"
+		"player": racer_name == "YOU",
+		"tag_lift": tag_lift
 	}
 	return rec
 
@@ -959,6 +966,10 @@ func _track_rollers(delta: float) -> void:
 		if body == null or not is_instance_valid(body):
 			rec["done"] = true
 			continue
+		var tag_now: Label3D = rec.get("tag", null)
+		if tag_now != null and is_instance_valid(tag_now):
+			var lift: float = float(rec.get("tag_lift", 1.4))
+			tag_now.global_position = body.global_position + Vector3(0.0, lift, 0.0)
 		var z: float = body.global_position.z
 		if z > float(rec["max_z"]):
 			rec["max_z"] = z

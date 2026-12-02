@@ -11,7 +11,7 @@ extends Node3D
 
 const CHARGE_FULL: float = 1.10
 const CHARGE_MIN: float = 0.32
-const BEAM_LIFE: float = 0.28
+const BEAM_LIFE: float = 0.34
 const COOLDOWN: float = 0.85
 const RANGE: float = 400.0
 
@@ -33,6 +33,8 @@ var _beam_life: float = 0.0
 var _cool: float = 0.0
 var _holding: bool = false
 var _flash: float = 0.0
+var _blasts: Array = []
+var _spark: CPUParticles3D = null
 
 
 func _ready() -> void:
@@ -87,6 +89,27 @@ func _build() -> void:
 	_muzzle.visible = false
 	_pivot.add_child(_muzzle)
 
+	# Muzzle sparks and smoke: a short CPU burst at the barrel, which is the only
+	# thing the eye can catch when the beam itself runs away from the camera.
+	_spark = CPUParticles3D.new()
+	_spark.name = "MuzzleSpark"
+	_spark.emitting = false
+	_spark.one_shot = true
+	_spark.explosiveness = 0.95
+	_spark.amount = 34
+	_spark.lifetime = 0.45
+	_spark.local_coords = true
+	_spark.direction = Vector3(0, 0, -1)
+	_spark.spread = 26.0
+	_spark.initial_velocity_min = 4.0
+	_spark.initial_velocity_max = 11.0
+	_spark.gravity = Vector3(0, -1.4, 0)
+	_spark.scale_amount_min = 0.05
+	_spark.scale_amount_max = 0.13
+	_spark.color = Color(1.0, 0.72, 0.30, 1.0)
+	_spark.mesh = _spark_mesh(Color(1.0, 0.55, 0.18, 1.0))
+	_pivot.add_child(_spark)
+
 	_charge_sound = AudioStreamPlayer3D.new()
 	_charge_sound.stream = load("res://enemies/red_robot/audio/charge.ogg")
 	_charge_sound.unit_size = 12.0
@@ -96,6 +119,23 @@ func _build() -> void:
 	_shot_sound.stream = load("res://enemies/red_robot/audio/shoot.ogg")
 	_shot_sound.unit_size = 18.0
 	add_child(_shot_sound)
+
+
+func _spark_mesh(tint: Color) -> Mesh:
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.16, 0.16)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = tint
+	mat.emission_enabled = true
+	mat.emission = tint
+	mat.emission_energy_multiplier = 5.0
+	mat.no_depth_test = true
+	quad.material = mat
+	return quad
 
 
 func _set_beam(length: float) -> void:
@@ -171,9 +211,10 @@ func release_fire() -> void:
 	if not _holding:
 		return
 	_holding = false
-	if _charge < CHARGE_MIN:
-		_charge = 0.0
-		return
+	# A tap now fires the minimum shot instead of silently doing nothing: on a
+	# phone the press is often shorter than CHARGE_MIN, which read as "the cannon
+	# never shoots".
+	_charge = maxf(_charge, CHARGE_MIN * 0.6)
 	_fire()
 	_charge = 0.0
 	_cool = COOLDOWN
@@ -205,6 +246,8 @@ func _fire() -> void:
 	# The flash is what actually reads as "a shot happened": the beam runs straight
 	# down the camera axis, so from the shooter's own view it is nearly end-on.
 	_flash = 0.14
+	if _spark != null:
+		_spark.restart()
 	if _shot_sound != null:
 		_shot_sound.play()
 	if player_input != null and player_input.has_method(&"kick_cannon"):
@@ -212,12 +255,26 @@ func _fire() -> void:
 
 
 func _spawn_impact(at: Vector3) -> void:
-	var scene: PackedScene = load(IMPACT_SCENE)
-	if scene == null:
-		return
-	var blast: Node3D = scene.instantiate()
-	get_tree().get_root().add_child(blast)
+	# The impact scene is the robot's own blast: five CPUParticles3D plus an
+	# AnimationPlayer that turns them on in `start()`. Instantiating one per shot
+	# and forgetting `start()` is why every player shot landed with nothing at all.
+	var blast: Node3D = null
+	for candidate in _blasts:
+		if is_instance_valid(candidate) and not candidate.visible:
+			blast = candidate
+			break
+	if blast == null:
+		var scene: PackedScene = load(IMPACT_SCENE)
+		if scene == null:
+			return
+		if _blasts.size() >= 3:
+			return
+		blast = scene.instantiate() as Node3D
+		get_tree().get_root().add_child(blast)
+		_blasts.append(blast)
 	blast.global_position = at
+	if blast.has_method(&"start"):
+		blast.call(&"start")
 
 
 func _process(delta: float) -> void:
