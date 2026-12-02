@@ -301,7 +301,87 @@ func spawn_custom_model(model: Node3D, label: String, at: Vector3) -> Node3D:
 	grab.add_child(shape)
 	grab.position = Vector3(0.0, extent.y * k * 0.5, 0.0)
 	holder.add_child(grab)
+
+	# Downloaded GLBs frequently carry no collision at all, or only a stub on one
+	# inner node. Rescan the assembled model and build real collision out of its
+	# own meshes so the player and props actually hit it.
+	_build_mesh_collision(model, holder, extent * k, extent.y * k * 0.5)
 	return holder
+
+
+func _build_mesh_collision(model: Node3D, holder: Node3D, fallback: Vector3, fallback_y: float) -> void:
+	var solid: StaticBody3D = StaticBody3D.new()
+	solid.name = "Solid"
+	solid.collision_layer = 1
+	solid.collision_mask = 0
+	solid.set_meta(&"editor_prop_root", holder)
+	holder.add_child(solid)
+	var made: int = _add_mesh_shapes(model, Transform3D.IDENTITY, solid, 20)
+	if made == 0:
+		# Nothing usable in the mesh data: keep a box so the model is never
+		# the one prop you can walk straight through.
+		var cs: CollisionShape3D = CollisionShape3D.new()
+		var bs: BoxShape3D = BoxShape3D.new()
+		bs.size = fallback
+		cs.shape = bs
+		cs.position = Vector3(0.0, fallback_y, 0.0)
+		solid.add_child(cs)
+
+
+func _add_mesh_shapes(node: Node, xform: Transform3D, body: StaticBody3D, budget: int) -> int:
+	var here: Transform3D = xform
+	if node is Node3D:
+		here = xform * (node as Node3D).transform
+	var used: int = 0
+	var mesh_node: MeshInstance3D = node as MeshInstance3D
+	if mesh_node != null and budget > 0:
+		used += _add_one_mesh_shapes(mesh_node.mesh, here, body, budget)
+	for child in node.get_children():
+		if used >= budget:
+			break
+		used += _add_mesh_shapes(child, here, body, budget - used)
+	return used
+
+
+func _add_one_mesh_shapes(mesh: Mesh, xform: Transform3D, body: StaticBody3D, budget: int) -> int:
+	if mesh == null or budget <= 0:
+		return 0
+	var made: int = 0
+	for surface in mesh.get_surface_count():
+		if made >= budget:
+			break
+		var arr: Array = mesh.surface_get_arrays(surface)
+		if arr.size() <= Mesh.ARRAY_VERTEX:
+			continue
+		var raw: Variant = arr[Mesh.ARRAY_VERTEX]
+		if not (raw is PackedVector3Array):
+			continue
+		var src: PackedVector3Array = raw
+		if src.size() < 4:
+			continue
+		# A hull only needs the silhouette: sampling keeps phones from choking on
+		# a 200k-vertex download.
+		var stride: int = maxi(1, ceili(float(src.size()) / 48.0))
+		var points: PackedVector3Array = PackedVector3Array()
+		var lo: Vector3 = Vector3.INF
+		var hi: Vector3 = -Vector3.INF
+		for i in range(0, src.size(), stride):
+			var p: Vector3 = xform * src[i]
+			points.append(p)
+			lo = lo.min(p)
+			hi = hi.max(p)
+		if points.size() < 4:
+			continue
+		var span: Vector3 = hi - lo
+		if span.x < 0.03 and span.y < 0.03 and span.z < 0.03:
+			continue
+		var hull: ConvexPolygonShape3D = ConvexPolygonShape3D.new()
+		hull.points = points
+		var cs: CollisionShape3D = CollisionShape3D.new()
+		cs.shape = hull
+		body.add_child(cs)
+		made += 1
+	return made
 
 
 func _model_aabb(node: Node, xform: Transform3D) -> AABB:
