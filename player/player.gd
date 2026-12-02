@@ -19,7 +19,7 @@ const MOTION_INTERPOLATE_SPEED: float = 10.0
 const ROTATION_INTERPOLATE_SPEED: float = 10.0
 
 const MIN_AIRBORNE_TIME: float = 0.1
-const JUMP_SPEED: float = 5.0
+const JUMP_SPEED: float = 6.4
 # Walking speed in first person, where the body is driven by the stick instead of
 # the animation's root motion.
 const FP_MOVE_SPEED: float = 4.2
@@ -155,6 +155,12 @@ func _prewarm_shot() -> void:
 
 
 func _ready() -> void:
+	# Roblox-style traversal: treat any surface short of a true vertical wall as
+	# ground. The stock 45° limit made every steep ramp a wall, so a jump that
+# landed on one slid straight back off instead of letting you run up it.
+	floor_max_angle = deg_to_rad(89.0)
+	floor_snap_length = 0.45
+	safe_margin = 0.02
 	# No runtime lights anywhere in the shot any more. A light that appears for the
 	# first time in a web build makes the renderer rebuild every lit material of the
 	# stage, and on a phone that is the frame where the page stops responding for
