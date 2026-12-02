@@ -32,6 +32,7 @@ var _add_rect: Rect2 = Rect2()
 var _skin_rect: Rect2 = Rect2()
 const _skins = preload("res://player/character_skins.gd")
 var _skin_open: bool = false
+var _skin_pending: String = ""
 var _panel_rect: Rect2 = Rect2()
 var _cards: Array = []
 var _thumb_size: float = 92.0
@@ -336,11 +337,27 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _skin_open:
-		for i in _skins.available.size():
+		for i in _skin_chip_count():
 			if _skin_chip_rect(i, s).grow(4.0 * s).has_point(pos):
 				var sync: Node = get_tree().get_first_node_in_group(&"player_input_sync")
-				if sync != null and sync.get_parent() is Node3D:
-					_skins.apply(sync.get_parent() as Node3D, str(_skins.available[i]))
+				var body: Node3D = sync.get_parent() as Node3D if sync != null else null
+				var chip_id: String = _skin_chip_id(i)
+				if body == null:
+					return
+				if _skins.REMOTE.has(chip_id):
+					# Streaming body: download once, then swap it in.
+					if _skin_pending == chip_id:
+						return
+					_skin_pending = chip_id
+					_skins.request_remote(get_tree().root, chip_id, func(root: Node3D) -> void:
+						_skin_pending = ""
+						if root != null:
+							_skins.apply_remote(body, chip_id, root)
+						if _draw_node:
+							_draw_node.queue_redraw()
+					)
+				else:
+					_skins.apply(body, chip_id)
 				if _draw_node:
 					_draw_node.queue_redraw()
 				get_viewport().set_input_as_handled()
@@ -871,18 +888,18 @@ func _on_draw() -> void:
 	var s: float = _ui_scale()
 
 	_pill(_add_rect, "CLOSE" if _open else "ADD", _open, font, s)
-	_pill(_skin_rect, "SKIN", _skin_open, font, s)
+	_pill(_skin_rect, "SKIN", _skin_open or OS.has_environment("SKIN_OPEN"), font, s)
 
-	if _skin_open:
-		# One row of bodies: the selected one is lit, the rest are neutral.
-		for i in _skins.available.size():
-			var skin_id: String = str(_skins.available[i])
+	if _skin_open or OS.has_environment("SKIN_OPEN"):
+		# One row of bodies: four built in, two streamed on demand.
+		for i in _skin_chip_count():
+			var chip_id: String = _skin_chip_id(i)
 			var chip: Rect2 = _skin_chip_rect(i, s)
-			var chosen: bool = skin_id == str(_skins.current)
+			var chosen: bool = str(_skins.current) == chip_id or str(_skins.current) == "remote:" + chip_id
 			_draw_node.draw_rect(chip, Color(0.52, 0.27, 0.08, 0.96) if chosen else Color(0.09, 0.11, 0.16, 0.96))
 			_draw_node.draw_rect(chip, Color(1.0, 0.72, 0.36, 0.95) if chosen else Color(1, 1, 1, 0.20), false, 2.0)
 			var chip_font: int = int(19.0 * s)
-			var label: String = skin_id.to_upper()
+			var label: String = _skin_chip_label(i)
 			_draw_node.draw_string(font, chip.position + Vector2(14.0 * s, chip.size.y * 0.5 + chip_font * 0.36), label, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_font, Color(1.0, 0.92, 0.80, 0.98) if chosen else Color(0.88, 0.92, 1.0, 0.92))
 
 	if not _open:
@@ -1000,6 +1017,27 @@ func _on_draw() -> void:
 				pv_w = font.get_string_size(pl, HORIZONTAL_ALIGNMENT_LEFT, -1, pf).x
 			_draw_node.draw_string(font, pr.position + Vector2((pr.size.x - pv_w) * 0.5, pr.size.y * 0.5 + pf * 0.34), pl, HORIZONTAL_ALIGNMENT_LEFT, -1, pf, Color(1, 1, 1, 0.95))
 
+
+
+func _skin_chip_count() -> int:
+	return _skins.available.size() + _skins.REMOTE.size()
+
+
+func _skin_chip_id(i: int) -> String:
+	if i < _skins.available.size():
+		return str(_skins.available[i])
+	var keys: Array = _skins.REMOTE.keys()
+	var k: int = i - _skins.available.size()
+	return str(keys[k]) if k < keys.size() else ""
+
+
+func _skin_chip_label(i: int) -> String:
+	var chip_id: String = _skin_chip_id(i)
+	if _skin_pending == chip_id and chip_id != "":
+		return "..."
+	if _skins.REMOTE.has(chip_id):
+		return str(_skins.REMOTE[chip_id]["label"])
+	return chip_id.to_upper()
 
 
 func _skin_chip_rect(i: int, s: float) -> Rect2:

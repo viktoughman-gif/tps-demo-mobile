@@ -179,6 +179,14 @@ func _ready() -> void:
 	# Body is a separate concern from the controller: the skin registry can swap
 	# the whole humanoid without touching movement, the rig or the animation tree.
 	Skins.apply(self)
+	if OS.has_environment("SKIN_REMOTE"):
+		# Debug hook used to eyeball a downloaded body without tapping through the
+		# panel: SKIN_REMOTE=cesiumman godot --path . res://sandbox/sandbox.tscn
+		var remote_id: String = OS.get_environment("SKIN_REMOTE")
+		Skins.request_remote(self, remote_id, func(root: Node3D) -> void:
+			if root != null:
+				Skins.apply_remote(self, remote_id, root)
+		)
 
 	if not multiplayer.is_server():
 		set_process(false)

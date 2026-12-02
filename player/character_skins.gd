@@ -11,7 +11,16 @@ const SKIN_DUMMY: String = "dummy"
 const SKIN_BLOCKY: String = "blocky"
 const SKIN_CHUNKY: String = "chunky"
 
+# Third-party bodies fetched at runtime instead of baked into the build. Anyone can
+# add another entry here (id -> label + glb url) and it shows up in the picker.
+const REMOTE_DIR: String = "user://skins"
+const REMOTE: Dictionary = {
+	"cesiumman": {"label": "CESIUM", "url": "https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CesiumMan/glTF-Binary/CesiumMan.glb"},
+	"figure": {"label": "FIGURE", "url": "https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/RiggedFigure/glTF-Binary/RiggedFigure.glb"},
+}
+
 static var current: String = SKIN_ROBOT
+static var _remote_root: Node = null
 static var available: Array = [SKIN_ROBOT, SKIN_DUMMY, SKIN_BLOCKY, SKIN_CHUNKY]
 
 # Style table for the primitive bodies: how fat the limbs are, how big the head is
@@ -25,10 +34,10 @@ const STYLES: Dictionary = {
 # Joint pairs turned into rounded white limbs, measured from the rig's own rest
 # pose so any humanoid body reads correctly without hand-tuning numbers.
 const LIMBS: Array = [
-	["neck", "head.001", 0.052],
-	["upper_arm.L", "forearm.L", 0.055],
+	["neck", "head.001", 0.070],
+	["upper_arm.L", "forearm.L", 0.060],
 	["forearm.L", "hand.L", 0.045],
-	["upper_arm.R", "forearm.R", 0.055],
+	["upper_arm.R", "forearm.R", 0.060],
 	["forearm.R", "hand.R", 0.045],
 	["thigh.L", "shin.L", 0.072],
 	["shin.L", "foot.L", 0.058],
@@ -49,9 +58,11 @@ static func apply(player: Node3D, id: String = "") -> void:
 	var skel: Skeleton3D = _find_skeleton(model)
 	if skel == null:
 		return
+	clear_remote(player)
 	_clear_dummy(skel)
-	_set_original_visible(model, want == SKIN_ROBOT)
+	_set_original_visible(model, true)
 	if STYLES.has(want):
+		_set_original_visible(model, false)
 		_build_dummy(skel, str(want))
 	current = want
 
@@ -75,6 +86,148 @@ static func cycle(player: Node3D) -> String:
 	idx = (idx + 1) % available.size()
 	apply(player, str(available[idx]))
 	return current
+
+
+static func request_remote(host: Node, id: String, on_done: Callable) -> void:
+	if not REMOTE.has(id):
+		on_done.call(null)
+		return
+	var cache: String = "%s/%s.glb" % [REMOTE_DIR, id]
+	if FileAccess.file_exists(cache):
+		on_done.call(_instantiate(cache))
+		return
+	# Nothing is shipped in the build: the first tap streams a single glb and keeps
+	# it in the user folder, every later tap is instant.
+	var http: HTTPRequest = HTTPRequest.new()
+	host.add_child(http)
+	http.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
+		http.queue_free()
+		if code != 200 or body.is_empty():
+			on_done.call(null)
+			return
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(REMOTE_DIR))
+		var f: FileAccess = FileAccess.open(cache, FileAccess.WRITE)
+		f.store_buffer(body)
+		f.close()
+		on_done.call(_instantiate(cache))
+	)
+	http.request(str(REMOTE[id]["url"]))
+
+
+static func _instantiate(path: String) -> Node3D:
+	var doc: GLTFDocument = GLTFDocument.new()
+	var state: GLTFState = GLTFState.new()
+	if doc.append_from_file(path, state) != OK:
+		return null
+	var scene: Node = doc.generate_scene(state)
+	if scene is Node3D:
+		return scene as Node3D
+	var wrap: Node3D = Node3D.new()
+	wrap.add_child(scene)
+	return wrap
+
+
+static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
+	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
+	if model == null or root == null:
+		return false
+	var dst: Skeleton3D = _find_skeleton(model)
+	var src: Skeleton3D = _find_skeleton(root)
+	if dst == null or src == null:
+		return false
+	clear_remote(player)
+	_clear_dummy(dst)
+	_set_original_visible(model, false)
+	model.add_child(root)
+	root.set_meta(&"skin_remote", true)
+	_fit_remote(root, model, dst)
+	# Two ways to make a download move: play the clip it ships with (best fidelity,
+	# it is what the artist keyframed), otherwise borrow our rig's motion bone by
+	# bone. Only one of them may write poses, or they fight every frame.
+	var animated: bool = _play_intrinsic(root)
+	if not animated:
+		var driver: Node = preload("res://player/remote_rig.gd").new()
+		driver.set_meta(&"skin_remote", true)
+		model.add_child(driver)
+		driver.call("setup", dst, src)
+	_remote_root = root
+	current = "remote:" + id
+	return true
+
+
+static func _play_intrinsic(n: Node) -> bool:
+	for c in n.get_children():
+		if c is AnimationPlayer:
+			var ap: AnimationPlayer = c as AnimationPlayer
+			var clips: PackedStringArray = ap.get_animation_list()
+			if clips.is_empty():
+				continue
+			var clip: String = str(clips[0])
+			var anim: Animation = ap.get_animation(clip)
+			if anim != null:
+				anim.loop_mode = Animation.LOOP_LINEAR
+			ap.play(clip)
+			return true
+		if _play_intrinsic(c):
+			return true
+	return false
+
+
+static func clear_remote(player: Node3D) -> void:
+	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
+	if model == null:
+		return
+	for c in model.get_children():
+		if c.has_meta(&"skin_remote"):
+			model.remove_child(c)
+			c.queue_free()
+	_remote_root = null
+
+
+# Scale the downloaded body to our height and slide it so the hips and the soles
+# land where the rig expects them.
+static func _fit_remote(root: Node3D, model: Node3D, skel: Skeleton3D) -> void:
+	# Everything here happens in PlayerModel space, not world space: the player can
+	# be standing anywhere, so world coordinates would drop the body at the origin.
+	var inv: Transform3D = model.global_transform.affine_inverse()
+	var a: AABB = _walk_aabb(root, inv)
+	if a.size.y < 0.001:
+		return
+	root.scale = root.scale * (1.80 / a.size.y)
+	var b: AABB = _walk_aabb(root, inv)
+	var hips_i: int = skel.find_bone("hips")
+	var skel_x: Transform3D = inv * skel.global_transform
+	var hips: Vector3 = (skel_x * skel.get_bone_global_rest(hips_i)).origin if hips_i >= 0 else Vector3.ZERO
+	var sole: float = 0.0
+	var have: bool = false
+	for fb in ["foot.L", "foot.R"]:
+		var i: int = skel.find_bone(str(fb))
+		if i < 0:
+			continue
+		var y: float = (skel_x * skel.get_bone_global_rest(i)).origin.y
+		sole = y if not have else minf(sole, y)
+		have = true
+	var c: Vector3 = b.get_center()
+	root.position += Vector3(hips.x - c.x, sole - b.position.y, hips.z - c.z)
+
+
+static func _walk_aabb(root: Node3D, space: Transform3D = Transform3D.IDENTITY) -> AABB:
+	var box: AABB = AABB()
+	var first: bool = true
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+			var mi: MeshInstance3D = n as MeshInstance3D
+			var a: AABB = (space * mi.global_transform) * mi.mesh.get_aabb()
+			if first:
+				box = a
+				first = false
+			else:
+				box = box.merge(a)
+		for ch in n.get_children():
+			stack.append(ch)
+	return box
 
 
 static func _find_skeleton(n: Node) -> Skeleton3D:
@@ -171,10 +324,56 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 	# snowman, a single slab reads as a body.
 	_torso(skel, mat)
 
+	# Shoulders and the neck column. Without these the slab stops at the chest and
+	# there is a visible hole from the collarbone up to the head.
+	_collar(skel, mat, limb_scale)
+
 	# Head and hands: spheres read as a blank mannequin head without any face.
-	_sphere(skel, "head.001", Vector3(0.0, 0.105, 0.0), float(st["head"]), mat)
+	_sphere(skel, "head.001", Vector3(0.0, 0.095, 0.0), float(st["head"]) * 1.05, mat)
 	_sphere(skel, "hand.L", Vector3.ZERO, 0.052 * limb_scale, mat)
 	_sphere(skel, "hand.R", Vector3.ZERO, 0.052 * limb_scale, mat)
+
+
+static func _collar(skel: Skeleton3D, mat: StandardMaterial3D, limb_scale: float) -> void:
+	var ic: int = skel.find_bone("chest")
+	var inb: int = skel.find_bone("neck")
+	if ic < 0 or inb < 0:
+		return
+	var gc: Transform3D = skel.get_bone_global_rest(ic)
+	var gn: Transform3D = skel.get_bone_global_rest(inb)
+	var span: Vector3 = gn.origin - gc.origin
+	if span.length() < 0.05:
+		return
+	# Upper chest block that carries the trunk all the way up to the neck bone, so
+	# there is no air gap between the body and the head.
+	var dir: Vector3 = span.normalized()
+	var basis: Basis = Basis.IDENTITY
+	if absf(dir.dot(Vector3.UP)) < 0.999:
+		basis = Basis(Quaternion(Vector3.UP, dir))
+	var chest_box: BoxMesh = BoxMesh.new()
+	chest_box.size = Vector3(0.30 * limb_scale, span.length() + 0.16, 0.20 * limb_scale)
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = chest_box
+	mi.material_override = mat
+	mi.set_meta(&"skin_dummy", true)
+	mi.transform = Transform3D(basis, gc.basis.inverse() * (span * 0.5 + Vector3(0.0, 0.02, 0.0)))
+	_attach(skel, "chest", mi)
+	# Shoulder caps hide the seam where the arms leave the chest.
+	_sphere(skel, "upper_arm.L", Vector3.ZERO, 0.082 * limb_scale, mat)
+	_sphere(skel, "upper_arm.R", Vector3.ZERO, 0.082 * limb_scale, mat)
+
+
+static func _box_mesh(skel: Skeleton3D, bone: String, g: Transform3D, mat: StandardMaterial3D, size: Vector3, at: Vector3) -> void:
+	if skel.find_bone(bone) < 0:
+		return
+	var box: BoxMesh = BoxMesh.new()
+	box.size = size
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = box
+	mi.material_override = mat
+	mi.set_meta(&"skin_dummy", true)
+	mi.position = at
+	_attach(skel, bone, mi)
 
 
 static func _torso(skel: Skeleton3D, mat: StandardMaterial3D) -> void:
