@@ -1,0 +1,1070 @@
+extends Node3D
+
+# "Roll Run": the ramp-derby mode. Everybody picks one object out of the basket,
+# carries it to the lip of a short slope, lets it go, and waits to see whose object
+# ends up furthest down the hill. Nothing is ever pushed: the objects only move
+# because gravity pulls them down the slope, which is the whole point of the game.
+#
+# The player keeps full control the entire time (walk, look, jump); there is no
+# scripted camera and no chase-cam. Hold FIRE to lift the object and aim it, drag to
+# slide the drop spot left or right, release FIRE to let go.
+
+signal quit
+
+const PlayerScene: PackedScene = preload("res://player/player.tscn")
+const PropCatalog: GDScript = preload("res://sandbox/prop_catalog.gd")
+const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
+
+# A short hill on purpose: 6.5 m of drop over 24 m of slope, then a 54 m run-out.
+# The whole race fits in one view from the starting platform.
+# The player stands on a bank that is one step above the ramp lip, so looking
+# forward you actually see the hill instead of a flat horizon.
+const TOP_Y: float = 6.5
+# Everyone lines up on the flat top; the hill falls away from z = 0, so from just
+# behind the edge you look straight down the whole course.
+const SLOPE_START_Z: float = 0.0
+const SLOPE_END_Z: float = 24.0
+const SLOPE_DROP: float = 6.5
+const RUN_END_Z: float = 78.0
+const HALF_W: float = 5.4
+const PLATFORM_Z: float = -18.0
+
+const ROUNDS: int = 5
+const AI_COUNT: int = 3
+const DROP_HEIGHT: float = 1.4
+
+const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
+
+# mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
+# gravity is the only engine; friction decides whether a boxy thing gets going at all.
+const TUNING: Dictionary = {
+	"sphere": {"mass": 1.5, "friction": 0.10, "bounce": 0.20, "damping": 0.05},
+	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.14},
+	"barrel": {"mass": 2.4, "friction": 0.08, "bounce": 0.10, "damping": 0.04},
+	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.18},
+	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.34},
+	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.40},
+	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.26},
+	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.60}
+}
+
+var player: CharacterBody3D = null
+var input_sync: Node = null
+var _rollers_root: Node3D = null
+var _shelf_root: Node3D = null
+var _marker: Node3D = null
+var _ghost: Node3D = null
+var _ghost_kind: String = ""
+var _drop_point: Vector3 = Vector3.ZERO
+
+var _round: int = 0
+var _wins: int = 0
+var _state: String = "select"
+var _armed: int = 0
+var _racers: Array = []
+var _ai_picks: Array = []
+var _end_delay: float = 0.0
+var _restart_lock: float = 0.0
+var _lift_held: bool = false
+var _lift_body: StaticBody3D = null
+var _lift_holder: Node3D = null
+var _lift_paint: StandardMaterial3D = null
+var _lift_label: Label3D = null
+
+var _hud: CanvasLayer = null
+var _round_label: Label = null
+var _hint_label: Label = null
+var _armed_label: Label = null
+var _board_rows: Array = []
+var _banner: Label = null
+
+
+func _ready() -> void:
+
+	add_to_group(&"roll_scene")
+	var touch: Node = get_node_or_null("/root/TouchControls")
+	if touch != null:
+		touch.set(&"roll_ui", true)
+		tree_exiting.connect(func(): touch.set(&"roll_ui", false))
+	Settings.apply_graphics_settings(get_window(), _build_environment(), self)
+	_build_lights()
+	_build_track()
+	_build_shelf()
+	_build_racers()
+	if not OS.has_environment("ROLL_NOHUD"):
+		_build_hud()
+	spawn_player()
+	_build_lift()
+	_start_round()
+
+
+# --- scene ---------------------------------------------------------------
+
+func _build_environment() -> Environment:
+	var world_env: WorldEnvironment = WorldEnvironment.new()
+	world_env.name = "WorldEnvironment"
+	var env: Environment = Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky: Sky = Sky.new()
+	var sky_material: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
+	sky_material.sky_top_color = Color(0.20, 0.30, 0.46)
+	sky_material.sky_horizon_color = Color(0.62, 0.66, 0.72)
+	sky_material.ground_bottom_color = Color(0.10, 0.11, 0.13)
+	sky_material.ground_horizon_color = Color(0.30, 0.32, 0.36)
+	sky.sky_material = sky_material
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.95
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.glow_enabled = false
+	env.ssao_enabled = false
+	env.fog_enabled = false
+	world_env.environment = env
+	add_child(world_env)
+	return env
+
+
+func _build_lights() -> void:
+	var sun: DirectionalLight3D = DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.light_energy = 1.15
+	sun.light_color = Color(1.0, 0.96, 0.90)
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 90.0
+	sun.rotation_degrees = Vector3(-52, 8, 0)
+	add_child(sun)
+
+	var fill: DirectionalLight3D = DirectionalLight3D.new()
+	fill.name = "Fill"
+	fill.light_energy = 0.55
+	fill.light_color = Color(0.62, 0.72, 0.95)
+	fill.shadow_enabled = false
+	fill.rotation_degrees = Vector3(-14, 176, 0)
+	add_child(fill)
+
+
+func _track_material(color: Color, rough: float) -> StandardMaterial3D:
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = rough
+	material.metallic = 0.05
+	return material
+
+
+func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.position = at
+	body.rotation = rot
+
+	var visual: MeshInstance3D = MeshInstance3D.new()
+	var mesh: BoxMesh = BoxMesh.new()
+	mesh.size = size
+	visual.mesh = mesh
+	visual.material_override = _track_material(color, 0.85)
+	body.add_child(visual)
+
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.add_child(shape)
+	add_child(body)
+	return body
+
+
+func _surface_y(z: float) -> float:
+	# Height of the running surface at a given z: plateau, ramp, then the flat.
+	if z <= SLOPE_START_Z:
+		return TOP_Y
+	if z >= SLOPE_END_Z:
+		return 0.0
+	return SLOPE_DROP * (1.0 - (z - SLOPE_START_Z) / (SLOPE_END_Z - SLOPE_START_Z))
+
+
+func _build_track() -> void:
+	var drop: float = SLOPE_DROP
+	var dz: float = SLOPE_END_Z - SLOPE_START_Z
+	var length: float = sqrt(dz * dz + drop * drop)
+	var angle: float = atan2(drop, dz)
+	var normal: Vector3 = Vector3(0.0, cos(angle), sin(angle))
+	var mid: Vector3 = Vector3(0.0, drop * 0.5, (SLOPE_START_Z + SLOPE_END_Z) * 0.5)
+	var slope_center: Vector3 = mid - normal * 0.4
+	_make_slab(Vector3(HALF_W * 2.0, 0.8, length), slope_center, Vector3(angle, 0, 0), Color(0.42, 0.45, 0.52))
+
+	var run_len: float = RUN_END_Z - SLOPE_END_Z
+	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
+
+	# Side rails on both pieces, so a wild roll still stays on the clock.
+	_make_slab(Vector3(0.4, 1.8, length), slope_center + Vector3(HALF_W + 0.2, 0.55, 0.0) + normal * 0.9, Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
+	_make_slab(Vector3(0.4, 1.8, length), slope_center + Vector3(-HALF_W - 0.2, 0.55, 0.0) + normal * 0.9, Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
+	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(HALF_W + 0.2, 0.9, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(-HALF_W - 0.2, 0.9, SLOPE_END_Z + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+
+	# Ground below and around the track, so the sides never read as empty void.
+	var ground: StaticBody3D = StaticBody3D.new()
+	ground.collision_layer = 1
+	ground.collision_mask = 0
+	ground.position = Vector3(0.0, -1.4, SLOPE_END_Z + 30.0)
+	var ground_visual: MeshInstance3D = MeshInstance3D.new()
+	var ground_mesh: PlaneMesh = PlaneMesh.new()
+	ground_mesh.size = Vector2(600.0, 500.0)
+	ground_visual.mesh = ground_mesh
+	ground_visual.material_override = _track_material(Color(0.13, 0.15, 0.18), 0.95)
+	ground.add_child(ground_visual)
+	add_child(ground)
+
+	# The flat bank at the very top, behind where everyone lines up.
+	var plat_len: float = SLOPE_START_Z - PLATFORM_Z
+	_make_slab(Vector3(HALF_W * 2.0, 0.8, plat_len), Vector3(0.0, TOP_Y - 0.4, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.30, 0.32, 0.38))
+	_make_slab(Vector3(0.4, 1.8, plat_len), Vector3(HALF_W + 0.2, TOP_Y + 0.5, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+	_make_slab(Vector3(0.4, 1.8, plat_len), Vector3(-HALF_W - 0.2, TOP_Y + 0.5, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+
+	_build_marks()
+
+
+func _build_marks() -> void:
+	var z: float = 30.0
+	while z <= RUN_END_Z - 8.0:
+		var stripe: MeshInstance3D = MeshInstance3D.new()
+		var mesh: BoxMesh = BoxMesh.new()
+		mesh.size = Vector3(HALF_W * 2.0, 0.02, 0.26)
+		stripe.mesh = mesh
+		stripe.material_override = _track_material(Color(0.92, 0.93, 0.96), 0.7)
+		stripe.position = Vector3(0.0, 0.02, z)
+		add_child(stripe)
+
+		var label: Label3D = Label3D.new()
+		label.text = "%d m" % int(z)
+		label.font_size = 56
+		label.pixel_size = 0.0045
+		label.modulate = Color(0.96, 0.96, 1.0)
+		label.outline_size = 8
+		label.position = Vector3(-HALF_W + 1.8, 1.4, z)
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		add_child(label)
+		z += 10.0
+
+
+# --- basket --------------------------------------------------------------
+
+func _item_label(kind: String) -> String:
+	var text: String = PropCatalog.label_for(kind)
+	return text if text != "" else kind.to_upper()
+
+
+func _make_item_visual(kind: String) -> Node3D:
+	# One normalised instance of a catalog prop, recentred so the body origin sits
+	# inside the object and every item reads at the same size.
+	var node: Node3D = PropCatalog.visual(kind)
+	var bounds: Dictionary = PropCatalog.bounds(kind)
+	var center: Vector3 = bounds["center"]
+	var radius: float = float(bounds["radius"])
+	var k: float = 0.55 / radius if radius > 0.001 else 1.0
+	var holder: Node3D = Node3D.new()
+	holder.scale = Vector3(k, k, k)
+	if node != null:
+		holder.add_child(node)
+		node.position = -center
+		_strip_physics(node)
+		_no_shadow(node)
+	return holder
+
+
+func _no_shadow(node: Node) -> void:
+	# Every prop here is a shadow caster that slides across the shadow atlas while it
+	# rolls, which forces the whole atlas to be rebuilt frame after frame. On a phone
+	# that alone eats the frame budget the moment something starts moving, so the
+	# slope's props are lit only, never shadow casting.
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for child in node.get_children():
+		_no_shadow(child)
+
+
+func _strip_physics(node: Node) -> void:
+	# The robot scene ships its own physics: three free debris RigidBody3D parts under
+	# Death, an Area3D sensor and a collision shape. They come along with the model and
+	# keep solving contacts next to the player every frame, which is exactly the stutter
+	# felt while standing near the CPU racers. Only the meshes are needed here.
+	for child in node.get_children():
+		if child is RigidBody3D:
+			var rb: RigidBody3D = child as RigidBody3D
+			rb.freeze = true
+			rb.collision_layer = 0
+			rb.collision_mask = 0
+		elif child is CollisionObject3D:
+			var co: CollisionObject3D = child as CollisionObject3D
+			co.collision_layer = 0
+			co.collision_mask = 0
+		if child is CollisionShape3D:
+			(child as CollisionShape3D).disabled = true
+		_strip_physics(child)
+
+
+func _true_shapes(kind: String) -> Array:
+	# Collision taken from the object itself instead of a guessed box or cylinder:
+	# every mesh of the prop is turned into a convex shape in its own place on the
+	# model, so a barrel collides like a barrel and a trolley like a trolley.
+	var visual: Node3D = _make_item_visual(kind)
+	var out: Array = []
+	_walk_shapes(visual, Transform3D(), out)
+	if out.is_empty():
+		out.append([Transform3D(), _make_shape(kind)])
+	return out
+
+
+func _walk_shapes(node: Node3D, xf: Transform3D, out: Array) -> void:
+	var here: Transform3D = xf * node.transform
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mi: MeshInstance3D = child as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			var shape: Shape3D = null
+			if mi.mesh is ArrayMesh:
+				shape = (mi.mesh as ArrayMesh).create_convex_shape(false, true)
+			elif mi.mesh is PrimitiveMesh:
+				shape = (mi.mesh as PrimitiveMesh).create_convex_shape()
+			if shape != null:
+				out.append([here * mi.transform, shape])
+		elif child is Node3D:
+			_walk_shapes(child as Node3D, here, out)
+
+
+func _make_shape(kind: String) -> Shape3D:
+	if kind == "sphere" or kind == "torus":
+		var sphere: SphereShape3D = SphereShape3D.new()
+		sphere.radius = 0.47
+		return sphere
+	if kind == "barrel" or kind == "gastank":
+		var tube: CylinderShape3D = CylinderShape3D.new()
+		tube.radius = 0.38
+		tube.height = 0.92
+		return tube
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(0.92, 0.80, 0.92)
+	return box
+
+func _shape_rotation(kind: String) -> Vector3:
+	# Tubes lie down so they roll instead of standing on their end.
+	if kind == "barrel" or kind == "gastank":
+		return Vector3(0, 0, 90)
+	return Vector3.ZERO
+
+
+func _build_shelf() -> void:
+	_shelf_root = Node3D.new()
+	_shelf_root.name = "Basket"
+	add_child(_shelf_root)
+
+	var x: float = -4.55
+	for kind in ITEMS:
+		var id: String = str(kind)
+		var holder: Node3D = Node3D.new()
+		holder.name = id
+		holder.position = Vector3(x, TOP_Y + 0.52, -1.6)
+		_shelf_root.add_child(holder)
+		var visual: Node3D = _make_item_visual(id)
+		holder.add_child(visual)
+		# The props on the deck are solid: walking into them should bump, not pass
+		# straight through a picture of a barrel.
+		var body: StaticBody3D = StaticBody3D.new()
+		body.name = "Solid"
+		body.collision_layer = 1
+		body.collision_mask = 0
+		for entry in _true_shapes(id):
+			var solid: CollisionShape3D = CollisionShape3D.new()
+			solid.shape = entry[1]
+			solid.transform = entry[0]
+			body.add_child(solid)
+		holder.add_child(body)
+		x += 1.3
+
+	_marker = MeshInstance3D.new()
+	_marker.name = "Armed"
+	var ring_mesh: TorusMesh = TorusMesh.new()
+	ring_mesh.inner_radius = 0.40
+	ring_mesh.outer_radius = 0.58
+	_marker.mesh = ring_mesh
+	var marker_mat: StandardMaterial3D = StandardMaterial3D.new()
+	marker_mat.albedo_color = Color(0.98, 0.62, 0.20)
+	marker_mat.emission_enabled = true
+	marker_mat.emission = Color(0.98, 0.62, 0.20)
+	marker_mat.emission_energy_multiplier = 2.0
+	marker_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_marker.material_override = marker_mat
+	_marker.rotation_degrees = Vector3(90, 0, 0)
+	_shelf_root.add_child(_marker)
+	_place_marker()
+
+
+func _place_marker() -> void:
+	if _marker == null:
+		return
+	_marker.position = Vector3(-4.55 + 1.3 * float(_armed), TOP_Y + 0.06, -1.6)
+
+
+func _build_racers() -> void:
+	# Three opponents stand on the platform behind the basket: the demo's own little
+	# robot, frozen in its bind pose, no controller and no animation.
+	for i in AI_COUNT:
+		var holder: Node3D = Node3D.new()
+		holder.name = "Opponent%d" % (i + 1)
+		holder.position = Vector3(float([-4.6, 4.6, -4.6][i]), TOP_Y, float([-1.6, -1.6, -5.2][i]))
+		holder.rotation_degrees = Vector3(0, 180, 0)
+		holder.rotation_degrees = Vector3(0, 180, 0)
+		add_child(holder)
+		var robot: Node3D = PLAYER_MODEL_SCENE.instantiate() as Node3D
+		if robot != null:
+			robot.set_script(null)
+			robot.process_mode = Node.PROCESS_MODE_DISABLED
+			holder.add_child(robot)
+		var tag: Label3D = Label3D.new()
+		tag.text = "CPU %d" % (i + 1)
+		tag.font_size = 64
+		tag.pixel_size = 0.005
+		tag.modulate = Color(1.0, 0.72, 0.35)
+		tag.position = Vector3(0, 2.5, 0)
+		holder.add_child(tag)
+
+	_rollers_root = Node3D.new()
+	_rollers_root.name = "Rollers"
+	add_child(_rollers_root)
+
+
+func spawn_player() -> void:
+	player = PlayerScene.instantiate()
+	player.name = "1"
+	player.player_id = 1
+	player.transform = Transform3D(Basis.IDENTITY, Vector3(0.0, TOP_Y + 0.4, -3.4))
+	add_child(player)
+	input_sync = player.get_node_or_null("InputSynchronizer")
+	if input_sync != null:
+		input_sync.roll_mode = true
+
+
+# --- hud -----------------------------------------------------------------
+
+func _build_hud() -> void:
+	_hud = CanvasLayer.new()
+	_hud.layer = 30
+	add_child(_hud)
+	var root: Control = Control.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(root)
+
+	_round_label = Label.new()
+	_round_label.add_theme_font_size_override("font_size", 34)
+	_round_label.add_theme_color_override("font_color", Color(1, 1, 1))
+	_round_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	_round_label.add_theme_constant_override("shadow_offset_x", 2)
+	_round_label.add_theme_constant_override("shadow_offset_y", 2)
+	_round_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_round_label.offset_top = 20
+	_round_label.offset_bottom = 70
+	_round_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(_round_label)
+
+	_board_rows = []
+	for i in AI_COUNT + 1:
+		var label: Label = Label.new()
+		label.add_theme_font_size_override("font_size", 26)
+		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+		label.add_theme_constant_override("shadow_offset_x", 2)
+		label.add_theme_constant_override("shadow_offset_y", 2)
+		label.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		label.offset_left = 28
+		label.offset_top = 96 + 34 * i
+		label.offset_right = 560
+		label.offset_bottom = 132 + 34 * i
+		root.add_child(label)
+		_board_rows.append(label)
+
+	_armed_label = Label.new()
+	_armed_label.add_theme_font_size_override("font_size", 30)
+	_armed_label.add_theme_color_override("font_color", Color(0.98, 0.66, 0.24))
+	_armed_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_armed_label.offset_bottom = -132
+	_armed_label.offset_top = -186
+	_armed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(_armed_label)
+
+	_hint_label = Label.new()
+	_hint_label.add_theme_font_size_override("font_size", 28)
+	_hint_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
+	_hint_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_hint_label.offset_bottom = -76
+	_hint_label.offset_top = -128
+	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(_hint_label)
+
+	_banner = Label.new()
+	_banner.add_theme_font_size_override("font_size", 60)
+	_banner.add_theme_color_override("font_color", Color(1, 1, 1))
+	_banner.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	_banner.add_theme_constant_override("shadow_offset_x", 3)
+	_banner.add_theme_constant_override("shadow_offset_y", 3)
+	_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_banner.offset_top = 120
+	_banner.offset_bottom = 210
+	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner.text = ""
+	root.add_child(_banner)
+
+
+# --- round flow ----------------------------------------------------------
+
+func _start_round() -> void:
+	_round += 1
+	_state = "select"
+	_armed = 0
+	_lift_held = false
+	_end_delay = 0.0
+	_racers.clear()
+	if _banner != null:
+		_banner.text = ""
+	for child in _rollers_root.get_children():
+		child.queue_free()
+	_clear_ghost()
+	# Opponents pick before the drop, so the player can read the field and answer it.
+	_ai_picks = []
+	for i in AI_COUNT:
+		_ai_picks.append(_ai_pick(_ai_picks))
+	for i in _ai_picks.size():
+		_tag_opponent(i, str(_ai_picks[i]))
+	_place_marker()
+	if _hint_label != null:
+		_hint_label.text = "1  TAP A PROP    ·    2  HOLD THE PLATE ON IT    ·    3  DRAG TO AIM    ·    4  RELEASE TO DROP"
+	_update_hud()
+
+
+func _armed_kind() -> String:
+	return str(ITEMS[_armed])
+
+
+func _ui_swallows(pos: Vector2) -> bool:
+	if _lift_hit(pos):
+		return true
+	# The touch HUD (MOVE pad, FIRE / AIM / JUMP / MENU) sits on top of the world; a
+	# tap there must not pick a prop that happens to be behind the button.
+	for node in get_tree().get_nodes_in_group("touch_ui"):
+		if node.has_method("blocks_world") and bool(node.call("blocks_world", pos)):
+			return true
+	return false
+
+
+func _pick_item_at(pos: Vector2) -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or _shelf_root == null:
+		return
+	var best: int = -1
+	var best_dist: float = 1.0e9
+	var index: int = 0
+	for kind in ITEMS:
+		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
+		if holder != null:
+			var screen: Vector2 = cam.unproject_position(holder.global_position)
+			var d: float = screen.distance_to(pos)
+			if d < best_dist:
+				best_dist = d
+				best = index
+		index += 1
+	if best < 0 or best_dist > 105.0:
+		return
+	_armed = best
+	_attach_lift()
+	_place_marker()
+	if _state == "prepare":
+		_ghost_kind = ""
+		_update_ghost()
+	_update_hud()
+
+
+func _input(event: InputEvent) -> void:
+	var at: Vector2 = Vector2.ZERO
+	var tapped: bool = false
+	var released: bool = false
+	if event is InputEventScreenTouch:
+		at = event.position
+		tapped = event.pressed
+		released = not event.pressed
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		at = event.position
+		tapped = event.pressed
+		released = not event.pressed
+	if not tapped and not released:
+		return
+	if released:
+		# Letting go anywhere ends the lift; the pointer often slides off the button
+		# while aiming.
+		if _lift_held:
+			_set_lift(false)
+		if _state != "select" and _state != "prepare":
+			return
+		return
+	var hit_lift: bool = _lift_hit(at)
+	if hit_lift:
+		_set_lift(true)
+		return
+	if _state != "select" and _state != "prepare":
+		return
+	if not _ui_swallows(at):
+		_pick_item_at(at)
+
+
+func _cycle_item() -> void:
+	if _state != "select" and _state != "prepare":
+		return
+	_armed = (_armed + 1) % ITEMS.size()
+	_attach_lift()
+	_place_marker()
+	if _state == "prepare":
+		_ghost_kind = ""
+		_update_ghost()
+	_update_hud()
+
+
+func _fire_held() -> bool:
+	# The throw is driven by the slope's own button, never by the shoot key: on the
+	# web build the shoot key runs the gun and that is exactly what must not happen
+	# here.
+	return _lift_held
+
+
+func _begin_aim() -> void:
+	if _state != "select":
+		return
+	_state = "prepare"
+	if _hint_label != null:
+		_hint_label.text = "KEEP HOLDING AND DRAG: THE RING ON THE HILL IS YOUR DROP SPOT    ·    RELEASE TO DROP"
+	_update_ghost()
+	_update_hud()
+
+
+func _clear_ghost() -> void:
+	if _ghost != null and is_instance_valid(_ghost):
+		_ghost.queue_free()
+	_ghost = null
+	_ghost_kind = ""
+
+
+func _update_ghost() -> void:
+	if _state != "prepare":
+		_clear_ghost()
+		return
+	_drop_point = _aim_point()
+	var kind: String = _armed_kind()
+	if _ghost == null or _ghost_kind != kind:
+		_clear_ghost()
+		_ghost = Node3D.new()
+		_ghost.name = "Ghost"
+		var ghost_visual: Node3D = _make_item_visual(kind)
+		ghost_visual.scale = Vector3(1.5, 1.5, 1.5)
+		_ghost.add_child(ghost_visual)
+		# A plumb line and a ring on the surface, so it is obvious where the object
+		# will land rather than floating in mid air on its own.
+		var line: MeshInstance3D = MeshInstance3D.new()
+		var line_mesh: BoxMesh = BoxMesh.new()
+		line_mesh.size = Vector3(0.09, DROP_HEIGHT, 0.09)
+		line.mesh = line_mesh
+		line.material_override = _aim_material()
+		line.position = Vector3(0.0, -DROP_HEIGHT * 0.5, 0.0)
+		_ghost.add_child(line)
+		var ring: MeshInstance3D = MeshInstance3D.new()
+		var ring_mesh: TorusMesh = TorusMesh.new()
+		ring_mesh.inner_radius = 0.60
+		ring_mesh.outer_radius = 0.86
+		ring.mesh = ring_mesh
+		ring.material_override = _aim_material()
+		ring.rotation_degrees = Vector3(90, 0, 0)
+		ring.position = Vector3(0.0, -DROP_HEIGHT + 0.03, 0.0)
+		_ghost.add_child(ring)
+		add_child(_ghost)
+		_ghost_kind = kind
+	_ghost.global_position = _drop_point
+
+
+func _aim_material() -> StandardMaterial3D:
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = Color(0.30, 0.95, 0.80, 0.85)
+	material.emission_enabled = true
+	material.emission = Color(0.30, 0.95, 0.80)
+	material.emission_energy_multiplier = 2.0
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	return material
+
+
+func _aim_point() -> Vector3:
+	# Where the object gets let go of: the spot on the hill the player is looking at,
+	# lifted a little so it falls before it starts rolling. Depth is clamped to the
+	# top of the slope; the lateral position is free, and that is the aim.
+	var focus: Vector3 = Vector3(player.global_position.x if player != null else 0.0, 0.0, 3.0)
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam != null:
+		var origin: Vector3 = cam.global_position
+		var dir: Vector3 = -cam.global_transform.basis.z
+		var t: float = 0.5
+		var found: bool = false
+		while t < 70.0:
+			var p: Vector3 = origin + dir * t
+			if p.z > -0.5 and p.y <= _surface_y(p.z) + 0.05:
+				focus = Vector3(p.x, 0.0, p.z)
+				found = true
+				break
+			t += 0.5
+		if not found:
+			focus = Vector3(origin.x + dir.x * 12.0, 0.0, origin.z + dir.z * 12.0)
+	focus.x = clampf(focus.x, -HALF_W + 1.0, HALF_W - 1.0)
+	focus.z = clampf(focus.z, 5.0, 11.0)
+	return Vector3(focus.x, _surface_y(focus.z) + DROP_HEIGHT, focus.z)
+
+
+func _drop_all() -> void:
+	if _state != "prepare":
+		return
+	_state = "run"
+	if _hint_label != null:
+		_hint_label.text = ""
+	_clear_ghost()
+
+	# Nothing is pushed: the object is released in mid-air above the slope and
+	# gravity does the rest.
+	var drop: Vector3 = _drop_point
+	var lead: Dictionary = _add_racer("YOU", _armed_kind(), drop)
+	_racers.append(lead)
+
+	for i in AI_COUNT:
+		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
+		var lane: float = -3.6 + 2.4 * float(i)
+		var at: Vector3 = Vector3(lane, _surface_y(3.2) + DROP_HEIGHT, 3.2)
+		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, at)
+		_racers.append(rec)
+	_update_hud()
+
+
+func _tag_opponent(index: int, kind: String) -> void:
+	var holder: Node3D = get_node_or_null("Opponent%d" % (index + 1)) as Node3D
+	if holder == null:
+		return
+	var tag: Label3D = holder.get_node_or_null("Pick") as Label3D
+	if tag == null:
+		tag = Label3D.new()
+		tag.name = "Pick"
+		tag.font_size = 56
+		tag.pixel_size = 0.0032
+		tag.modulate = Color(0.55, 0.95, 0.85)
+		tag.position = Vector3(0, 2.2, 0)
+		holder.add_child(tag)
+	tag.text = _item_label(kind)
+
+
+func _ai_pick(taken: Array) -> String:
+	# A naive but not silly opponent: it leans towards round things (they roll), with
+	# enough noise that the field does not all grab the same object.
+	var pool: Array = []
+	for kind in ITEMS:
+		var id: String = str(kind)
+		if taken.has(id):
+			continue
+		var weight: int = 1
+		if id == "sphere" or id == "torus" or id == "barrel":
+			weight = 4
+		elif id == "gastank":
+			weight = 2
+		for w in weight:
+			pool.append(id)
+	if pool.is_empty():
+		return str(ITEMS[randi() % ITEMS.size()])
+	return str(pool[randi() % pool.size()])
+
+
+func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
+	var tuning: Dictionary = TUNING.get(id, TUNING["sphere"])
+	var body: RigidBody3D = RigidBody3D.new()
+	body.name = "%s_%s" % [racer_name.replace(" ", ""), id]
+	body.mass = float(tuning["mass"])
+	body.linear_damp = float(tuning["damping"])
+	body.angular_damp = 0.12
+	body.collision_layer = 1
+	body.collision_mask = 1
+	body.position = at
+	body.rotation_degrees = Vector3(0, randf_range(-10.0, 10.0), 0)
+
+	var visual: Node3D = _make_item_visual(id)
+	body.add_child(visual)
+
+	for entry in _true_shapes(id):
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		shape.shape = entry[1]
+		shape.transform = entry[0]
+		body.add_child(shape)
+
+	var material: PhysicsMaterial = PhysicsMaterial.new()
+	material.friction = float(tuning["friction"])
+	material.bounce = float(tuning["bounce"])
+	body.physics_material_override = material
+
+	_rollers_root.add_child(body)
+	var rec: Dictionary = {
+		"name": racer_name,
+		"id": id,
+		"body": body,
+		"dist": 0.0,
+		"max_z": 0.0,
+		"done": false,
+		"age": 0.0,
+		"still": 0.0,
+		"player": racer_name == "YOU"
+	}
+	return rec
+
+
+func _track_rollers(delta: float) -> void:
+	for rec in _racers:
+		if rec["done"]:
+			continue
+		var body: RigidBody3D = rec["body"]
+		if body == null or not is_instance_valid(body):
+			rec["done"] = true
+			continue
+		var z: float = body.global_position.z
+		if z > float(rec["max_z"]):
+			rec["max_z"] = z
+		rec["dist"] = maxf(float(rec["dist"]), z)
+		rec["age"] = float(rec["age"]) + delta
+		if body.global_position.y < -6.0:
+			rec["done"] = true
+			continue
+		# Sitting still counts as finished, but only once it has actually reached the
+		# track: something that was just let go has zero speed for a frame or two.
+		if body.linear_velocity.length() < 0.7:
+			rec["still"] = float(rec["still"]) + delta
+		else:
+			rec["still"] = 0.0
+		if float(rec["age"]) > 1.4 and z > 2.0 and float(rec["still"]) > 1.2:
+			rec["done"] = true
+		elif float(rec["age"]) > 9.0:
+			rec["done"] = true
+
+
+func _all_settled() -> bool:
+	if _racers.is_empty():
+		return false
+	for rec in _racers:
+		if not rec["done"]:
+			return false
+	return true
+
+
+func _finish_round() -> void:
+	for rec in _racers:
+		rec["done"] = true
+	_state = "done"
+	_end_delay = 3.6
+
+	var order: Array = _racers.duplicate()
+	order.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["dist"]) > float(b["dist"]))
+	var best: Dictionary = order[0]
+	if best["player"]:
+		_wins += 1
+	if _banner != null:
+		if best["player"]:
+			_banner.text = "YOU WIN  %.1f m" % float(best["dist"])
+			_banner.add_theme_color_override("font_color", Color(1.0, 0.80, 0.30))
+		else:
+			_banner.text = "%s WINS  %.1f m" % [str(best["name"]), float(best["dist"])]
+			_banner.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0))
+	if _hint_label != null:
+		_hint_label.text = "NEXT ROUND IN A MOMENT"
+	_update_hud()
+
+
+func _show_final() -> void:
+	_state = "over"
+	_restart_lock = 1.2
+	if _banner != null:
+		_banner.text = "MATCH   YOU %d  -  FIELD %d" % [_wins, ROUNDS - _wins]
+		_banner.add_theme_color_override("font_color", Color(1.0, 0.80, 0.30) if _wins > ROUNDS / 2 else Color(0.80, 0.86, 1.0))
+	if _hint_label != null:
+		_hint_label.text = "LIFT: new match"
+	_update_hud()
+
+
+func _restart_match() -> void:
+	_round = 0
+	_wins = 0
+	if _banner != null:
+		_banner.text = ""
+	_start_round()
+
+
+func _process(delta: float) -> void:
+	if input_sync != null:
+		input_sync.aiming = false
+
+	if _state == "select":
+		if _fire_held():
+			_begin_aim()
+	elif _state == "prepare":
+		_update_ghost()
+		if not _fire_held():
+			_drop_all()
+	elif _state == "run":
+		_track_rollers(delta)
+		_update_hud()
+		if _all_settled():
+			_finish_round()
+	elif _state == "done":
+		_end_delay -= delta
+		if _end_delay <= 0.0:
+			if _round >= ROUNDS:
+				_show_final()
+			else:
+				_start_round()
+	elif _state == "over":
+		_restart_lock -= delta
+		if _restart_lock <= 0.0 and _fire_held():
+			_restart_match()
+
+
+
+func _build_lift() -> void:
+	# The launcher lives in the world as a billboard plate the player taps with the
+	# same finger that steers: no HUD widget, no GUI event path.
+	var holder: Node3D = Node3D.new()
+	holder.name = "LiftPlate"
+	holder.position = Vector3(2.05, TOP_Y + 1.42, -1.05)
+	holder.rotation_degrees = Vector3(-6, 12, 0)
+	holder.visible = false
+	_lift_holder = holder
+	add_child(holder)
+
+	var quad: MeshInstance3D = MeshInstance3D.new()
+	var quad_mesh: QuadMesh = QuadMesh.new()
+	quad_mesh.size = Vector2(1.55, 0.46)
+	quad.mesh = quad_mesh
+	_lift_paint = StandardMaterial3D.new()
+	_lift_paint.albedo_color = Color(0.96, 0.55, 0.20, 0.88)
+	_lift_paint.emission_enabled = true
+	_lift_paint.emission = Color(0.96, 0.55, 0.20)
+	_lift_paint.emission_energy_multiplier = 0.5
+	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_lift_paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_lift_paint.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material_override = _lift_paint
+	holder.add_child(quad)
+
+	_lift_label = Label3D.new()
+	_lift_label.text = "HOLD"
+	_lift_label.font_size = 34
+	_lift_label.pixel_size = 0.0040
+	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_lift_label.modulate = Color(1, 1, 1, 1)
+	_lift_label.outline_size = 8
+	_lift_label.position = Vector3(0, 0, 0.06)
+	holder.add_child(_lift_label)
+
+	var body: StaticBody3D = StaticBody3D.new()
+	body.collision_layer = 0
+	body.collision_mask = 0
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var bs: BoxShape3D = BoxShape3D.new()
+	bs.size = Vector3(1.7, 0.56, 0.16)
+	cs.shape = bs
+	body.add_child(cs)
+	holder.add_child(body)
+	_lift_body = body
+
+
+func _attach_lift() -> void:
+	# The button belongs to the prop the player tapped: it is dropped right above it,
+	# so the thing you touch and the thing that lifts are the same object.
+	if _lift_holder == null or _shelf_root == null or _armed < 0:
+		return
+	var kind: String = _armed_kind()
+	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D
+	if holder == null:
+		return
+	_lift_holder.visible = true
+	_lift_holder.global_position = holder.global_position + Vector3(0.0, 1.02, 0.0)
+	if _lift_body != null:
+		_lift_body.collision_layer = 2
+
+
+func _near_armed_lift(at: Vector2) -> bool:
+	if _lift_holder == null or not _lift_holder.visible or _armed < 0:
+		return false
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or _shelf_root == null:
+		return false
+	var holder: Node3D = _shelf_root.get_node_or_null(_armed_kind()) as Node3D
+	if holder == null:
+		return false
+	var screen: Vector2 = cam.unproject_position(_lift_holder.global_position)
+	return screen.distance_to(at) <= 150.0
+
+
+func _lift_hit(at: Vector2) -> bool:
+	# A tap on the plate is a ray through the lens, exactly like picking a prop.
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or _lift_body == null:
+		return false
+	var from: Vector3 = cam.project_ray_origin(at)
+	var dir: Vector3 = cam.project_ray_normal(at)
+	var params: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from, from + dir * 60.0)
+	params.collision_mask = 2
+	params.collide_with_areas = false
+	params.exclude = [player.get_rid()] if player != null else []
+	if _near_armed_lift(at):
+		return true
+	var res: Dictionary = get_world_3d().direct_space_state.intersect_ray(params)
+	if res.is_empty():
+		return false
+	return res.get("collider") == _lift_body
+
+
+func _set_lift(held: bool) -> void:
+	_lift_held = held
+	if _lift_paint != null:
+		_lift_paint.albedo_color = Color(1.0, 0.78, 0.30, 0.95) if held else Color(0.96, 0.55, 0.20, 0.88)
+	if _lift_label != null:
+		_lift_label.text = "RELEASE TO DROP" if held else "HOLD TO LIFT"
+
+
+func _update_hud() -> void:
+	if _round_label == null:
+		return
+	if _state == "over":
+		_round_label.text = "MATCH OVER   YOU %d / %d" % [_wins, ROUNDS]
+		_armed_label.text = ""
+		for i in _board_rows.size():
+			_board_rows[i].text = ""
+		return
+	_round_label.text = "ROUND %d / %d      WINS %d" % [min(_round, ROUNDS), ROUNDS, _wins]
+
+	var kind: String = _armed_kind()
+	if _state == "select" or _state == "prepare":
+		_armed_label.text = "ARMED:  %s" % _item_label(kind)
+	else:
+		_armed_label.text = ""
+
+	var rows: Array = []
+	if _state == "select":
+		rows.append("> YOU   %s   --" % _item_label(kind))
+		for i in _ai_picks.size():
+			rows.append("  CPU %d   %s   --" % [i + 1, _item_label(str(_ai_picks[i]))])
+	else:
+		for rec in _racers:
+			var label: String = _item_label(str(rec["id"]))
+			var mark: String = ">" if rec["player"] else " "
+			rows.append("%s %s   %s   %.1f m" % [mark, str(rec["name"]), label, float(rec["dist"])])
+	while rows.size() < _board_rows.size():
+		rows.append("")
+	for i in _board_rows.size():
+		var text: String = rows[i] if i < rows.size() else ""
+		_board_rows[i].text = text
+		_board_rows[i].add_theme_color_override("font_color", Color(0.98, 0.78, 0.40) if i == 0 else Color(0.86, 0.89, 0.94))
