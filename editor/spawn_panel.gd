@@ -64,6 +64,11 @@ var _open: bool = false
 
 var _add_touch: int = -1
 var _scroll_drag: int = -1
+var _bar_touch: int = -1
+var _bar_grab_y: float = 0.0
+var _bar_offset_start: float = 0.0
+var _bar_rect: Rect2 = Rect2()
+var _bar_thumb_h: float = 0.0
 var _scroll_last_y: float = 0.0
 var _scroll_moved: float = 0.0
 var _finger_at: Vector2 = Vector2.ZERO
@@ -130,7 +135,8 @@ func _layout() -> void:
 
 	# Card size follows the column count, so the grid can be 2 wide or 6 wide
 	# without changing the panel footprint.
-	_thumb_size = maxf((_panel_rect.size.x - (_cols + 1) * _gap) / float(_cols), 40.0 * s)
+	# Leave room on the right edge for the scrollbar so no card sits under it.
+	_thumb_size = maxf((_panel_rect.size.x - (_cols + 1) * _gap - 18.0 * s) / float(_cols), 36.0 * s)
 	_card_h = _thumb_size + 22.0 * s
 
 
@@ -146,6 +152,13 @@ func _layout() -> void:
 	_content_h = y
 	_max_scroll = maxf(0.0, _content_h - _panel_rect.size.y)
 	_scroll = clampf(_scroll, -_max_scroll, 0.0)
+
+	# Draggable scrollbar: the list is dense, and a thumb is far easier to hit
+	# than fighting for pixels between two cards.
+	var bar_w: float = 16.0 * s
+	_bar_rect = Rect2(Vector2(_panel_rect.end.x - bar_w - 5.0 * s, _panel_rect.position.y + _toolbar_h + 6.0 * s), Vector2(bar_w, _panel_rect.size.y - _toolbar_h - 12.0 * s))
+	var visible_h: float = _panel_rect.size.y - _toolbar_h
+	_bar_thumb_h = clampf(_bar_rect.size.y * visible_h / maxf(1.0, _content_h), 44.0 * s, _bar_rect.size.y)
 
 	if _draw_node:
 		_draw_node.queue_redraw()
@@ -338,6 +351,18 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		get_viewport().set_input_as_handled()
 		return
 
+	if _max_scroll > 0.0 and _bar_rect.grow(12.0 * s).has_point(pos):
+		# Grab the thumb (or jump to where the finger landed on the track). The
+		# drag is a straight 1:1 mapping onto the scroll range, so it never feels
+		# like it has a delay.
+		_bar_touch = index
+		var travel: float = maxf(1.0, _bar_rect.size.y - _bar_thumb_h)
+		_bar_grab_y = pos.y
+		_bar_offset_start = clampf((pos.y - _bar_rect.position.y - _bar_thumb_h * 0.5) / travel, 0.0, 1.0) * _max_scroll
+		_scroll = -_bar_offset_start
+		get_viewport().set_input_as_handled()
+		return
+
 	if _panel_rect.grow(6.0 * s).has_point(pos):
 		_scroll_drag = index
 		_scroll_last_y = pos.y
@@ -361,6 +386,12 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 
 func _pointer_drag(index: int, pos: Vector2) -> void:
 	_finger_at = pos
+	if index == _bar_touch:
+		var travel: float = maxf(1.0, _bar_rect.size.y - _bar_thumb_h)
+		var offset: float = clampf(_bar_offset_start + (pos.y - _bar_grab_y) * (_max_scroll / travel), 0.0, _max_scroll)
+		_scroll = -offset
+		get_viewport().set_input_as_handled()
+		return
 	if index == _press_touch:
 		_drag_finger = pos
 	if index == _place_touch:
@@ -386,6 +417,9 @@ func _pointer_drag(index: int, pos: Vector2) -> void:
 
 
 func _pointer_up(index: int) -> void:
+	if index == _bar_touch:
+		_bar_touch = -1
+		return
 	if index == _place_touch:
 		var carrier: Node3D = _place_prop
 		var card: Dictionary = _place_card
@@ -825,6 +859,15 @@ func _on_draw() -> void:
 
 	var label_font: int = int(20.0 * s)
 	var clip: Rect2 = Rect2(Vector2(_panel_rect.position.x + 2.0, _panel_rect.position.y + _toolbar_h), Vector2(_panel_rect.size.x - 4.0, _panel_rect.size.y - _toolbar_h - 2.0))
+
+	if _max_scroll > 0.0:
+		_draw_node.draw_rect(_bar_rect, Color(1, 1, 1, 0.10))
+		var travel: float = maxf(1.0, _bar_rect.size.y - _bar_thumb_h)
+		var offset: float = clampf(-_scroll, 0.0, _max_scroll)
+		var thumb_y: float = _bar_rect.position.y + (offset / maxf(0.001, _max_scroll)) * travel
+		var thumb: Rect2 = Rect2(Vector2(_bar_rect.position.x, thumb_y), Vector2(_bar_rect.size.x, _bar_thumb_h))
+		_draw_node.draw_rect(thumb, Color(0.96, 0.74, 0.28, 0.92 if _bar_touch >= 0 else 0.80))
+		_draw_node.draw_rect(thumb, Color(1, 1, 1, 0.5), false, 2.0)
 
 	for card in _cards:
 		var rect: Rect2 = _card_rect(card)

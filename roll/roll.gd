@@ -911,12 +911,15 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# the live distance, so a field of anonymous crates still reads as a race.
 	var tag: Label3D = Label3D.new()
 	tag.name = "Tag"
-	tag.font_size = 64
-	tag.pixel_size = 0.0038
-	tag.outline_size = 10
+	# The board has to be readable at a glance while things are moving: big type,
+	# heavy dark outline, bright owner colour.
+	tag.font_size = 96
+	tag.pixel_size = 0.0062
+	tag.outline_size = 22
+	tag.outline_modulate = Color(0.02, 0.03, 0.05, 0.92)
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	tag.no_depth_test = true
-	tag.modulate = Color(1.0, 0.80, 0.32) if racer_name == "YOU" else Color(0.60, 0.86, 1.0)
+	tag.modulate = Color(1.0, 0.88, 0.30) if racer_name == "YOU" else Color(0.55, 0.92, 1.0)
 	tag.text = racer_name
 	tag.position = Vector3(0.0, 1.7, 0.0)
 	body.add_child(tag)
