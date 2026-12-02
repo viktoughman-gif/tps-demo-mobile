@@ -41,6 +41,21 @@ ls -l ~/.shortcuts
 3. Clone into `Documents/Godot`, then every update is the *Pull* button in the repo
    list. MGit also shows what changed before you pull.
 
+## Editor-version churn (read this first)
+
+Opening the project in a Godot that is not the one that wrote it makes the editor
+rewrite `project.godot` (`config/features`). Every rewrite later blocks a
+`--ff-only` pull. Two lines fix it for good, once per checkout:
+
+```bash
+git update-index --skip-worktree project.godot
+```
+
+That tells git to stop reporting local edits of that file, so pulls pass while the
+editor keeps its own version. Undo with `--no-skip-worktree` if you ever need to
+take the file from the remote again. `tools/pull.sh` also runs `git pull
+--autostash`, so any other stray edit is stashed and restored instead of aborting.
+
 ## Always close Godot before pulling
 
 The editor keeps its import cache (`.godot/`) open. Pulling while the project is
