@@ -150,6 +150,7 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	var animal: Node3D = Catalog.build(path, "")
 	if animal == null:
 		return
+	Catalog.bind_skins(animal)
 	var ap: AnimationPlayer = Catalog.find_player(animal)
 	if ap == null or ap.get_animation_list().size() == 0:
 		# A body with no clips would stand there as a statue, which reads as
@@ -171,6 +172,19 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	spin.rotation_degrees.y = 0.0
 	holder.add_child(spin)
 	spin.add_child(animal)
+	var skel: Skeleton3D = null
+	var walker: Array = [animal]
+	while walker.size() > 0:
+		var q: Node = walker.pop_back()
+		if q is Skeleton3D and skel == null:
+			skel = q
+		for k in q.get_children():
+			walker.append(k)
+	if skel != null:
+		var motion: Node = load("res://player/pet_motion.gd").new()
+		motion.name = "PetMotion"
+		holder.add_child(motion)
+		motion.call("bind", skel)
 	_pet_id = id
 	# Left empty on purpose: the first update_pet() after the body enters the tree
 	# plays the clip, instead of this one claiming Idle was already running.
@@ -246,18 +260,6 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 		clip = "Run"
 	elif speed > 0.22:
 		clip = "Walk"
-	var spin: Node3D = holder.get_node_or_null(PET_SPIN) as Node3D
-	if spin != null:
-		# Their Idle clip is almost motionless in world terms: measured over a
-		# whole 4 s loop the feet travel 0.6 mm and only the head turns. Read as
-		# a still statue, players call that "the animation does not play". A
-		# small breathing bob and a slow weight shift keep the body alive, and
-		# both fade out as soon as the legs are actually doing something.
-		var bob_amt: float = 0.0 if clip != "Idle" else 1.0
-		var tsec: float = Time.get_ticks_msec() / 1000.0
-		var amp: float = 0.018 * bob_amt
-		spin.position = Vector3(0.0, sin(tsec * 2.4) * amp + sin(tsec * 5.1) * amp * 0.25, 0.0)
-		spin.rotation_degrees.y = sin(tsec * 1.15) * 4.0 * bob_amt
 	if clip == _pet_clip:
 		# Same clip: keep the stride in step with the real speed so the feet do
 		# not skate. Walk is authored around a 2 m/s stride, Run around 5.

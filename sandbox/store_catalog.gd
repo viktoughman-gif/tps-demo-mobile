@@ -118,6 +118,7 @@ static func build(path: String, anim: String, mat_path: String = "", tint: Color
 	var node: Node3D = ps.instantiate() as Node3D
 	if node == null:
 		return null
+	bind_skins(node)
 	_apply_material(node, _material(mat_path, tint))
 	if anim != "":
 		# play() only works once the body is in the tree, and a card is built
@@ -130,22 +131,28 @@ static func build(path: String, anim: String, mat_path: String = "", tint: Color
 			if clip_anim != null and clip_anim.loop_mode == Animation.LOOP_NONE:
 				clip_anim.loop_mode = Animation.LOOP_LINEAR
 			node.tree_entered.connect(func() -> void: ap.play(anim), CONNECT_ONE_SHOT)
-		# The idle clip is authored almost motionless, so a dropped animal
-		# would still look parked. A slow bob on a wrapper keeps it breathing
-		# without touching the placement the editor is dragging around.
-		if anim == "Idle" and node.get_parent() == null:
-			var wrap: Node3D = Node3D.new()
-			wrap.name = "IdleWrap"
-			wrap.add_child(node)
-			wrap.tree_entered.connect(func() -> void: _bob(node), CONNECT_ONE_SHOT)
-			return wrap
+
 	return node
 
 
-static func _bob(node: Node3D) -> void:
-	var tween: Tween = node.create_tween().set_loops()
-	tween.tween_property(node, "position:y", 0.022, 1.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_property(node, "position:y", 0.0, 1.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+static func bind_skins(root: Node) -> void:
+	# The imported animals arrive with a Skin but no skeleton path on the mesh,
+	# and an unbound skinned mesh is drawn in its rest pose no matter what the
+	# AnimationPlayer does: the clips play, the bones rotate, the picture never
+	# changes. Every skinned mesh gets pointed at the Skeleton3D above it.
+	var stack: Array = [root]
+	while stack.size() > 0:
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi: MeshInstance3D = n as MeshInstance3D
+			if mi.skin != null and mi.skeleton.is_empty():
+				var up: Node = mi.get_parent()
+				while up != null and not (up is Skeleton3D):
+					up = up.get_parent()
+				if up != null:
+					mi.skeleton = mi.get_path_to(up)
+		for c in n.get_children():
+			stack.append(c)
 
 
 static func find_player(node: Node) -> AnimationPlayer:
