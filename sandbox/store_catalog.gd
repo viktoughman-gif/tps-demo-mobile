@@ -64,8 +64,28 @@ static func items() -> Array:
 			"tint": Color(1, 1, 1),
 			"group": str(p["group"]),
 		})
+	# Cards are drawn in list order, so the buckets have to be contiguous: the
+	# kit's filenames are alphabetical, which would otherwise interleave a
+	# "80S PROPS" header between every two pieces of furniture.
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ra: int = _rank(str(a["group"]))
+		var rb: int = _rank(str(b["group"]))
+		if ra != rb:
+			return ra < rb
+		return str(a["label"]) < str(b["label"]))
 	_items_cache = out
 	return out
+
+
+static func _rank(group: String) -> int:
+	if group == "ANIMALS":
+		return 0
+	var i: int = 0
+	for g in GROUPS:
+		if str(g["name"]) == group:
+			return i + 1
+		i += 1
+	return GROUPS.size() + 1
 
 
 static func _group_for(lower_name: String) -> String:
