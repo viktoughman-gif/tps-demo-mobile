@@ -130,7 +130,22 @@ static func build(path: String, anim: String, mat_path: String = "", tint: Color
 			if clip_anim != null and clip_anim.loop_mode == Animation.LOOP_NONE:
 				clip_anim.loop_mode = Animation.LOOP_LINEAR
 			node.tree_entered.connect(func() -> void: ap.play(anim), CONNECT_ONE_SHOT)
+		# The idle clip is authored almost motionless, so a dropped animal
+		# would still look parked. A slow bob on a wrapper keeps it breathing
+		# without touching the placement the editor is dragging around.
+		if anim == "Idle" and node.get_parent() == null:
+			var wrap: Node3D = Node3D.new()
+			wrap.name = "IdleWrap"
+			wrap.add_child(node)
+			wrap.tree_entered.connect(func() -> void: _bob(node), CONNECT_ONE_SHOT)
+			return wrap
 	return node
+
+
+static func _bob(node: Node3D) -> void:
+	var tween: Tween = node.create_tween().set_loops()
+	tween.tween_property(node, "position:y", 0.022, 1.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(node, "position:y", 0.0, 1.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
 
 static func find_player(node: Node) -> AnimationPlayer:

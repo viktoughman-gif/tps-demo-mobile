@@ -11,6 +11,9 @@ extends Label
 # a distance and need very different fixes.
 
 var _t: float = 0.0
+var _foot_prev: Vector3 = Vector3.ZERO
+var _foot_speed: float = 0.0
+var _foot_seen: bool = false
 var _show_dc: bool = true
 
 
@@ -72,11 +75,21 @@ func _anim_line() -> String:
 			stack.append(c)
 	if ap == null:
 		return "SKIN pet  NO ANIM PLAYER"
-	var legs: String = "-"
-	if skel != null and skel.get_bone_count() > 1:
-		var v: Vector3 = skel.get_bone_global_pose(1).origin
-		legs = "%.3f" % (absf(v.x))
-	return "SKIN pet  clip=%s  t=%.2f  play=%d  clips=%d  leg=%s" % [
+	# How far a foot actually travels per second: a bone origin barely moves at
+	# all in a seated idle, so this is the honest measure of visible motion.
+	var feet: String = "-"
+	if skel != null:
+		var idx: int = skel.find_bone("foot.L")
+		if idx < 0 and skel.get_bone_count() > 1:
+			idx = 1
+		if idx >= 0:
+			var v: Vector3 = skel.get_bone_global_pose(idx).origin
+			if _foot_seen:
+				_foot_speed = lerpf(_foot_speed, v.distance_to(_foot_prev) / 0.5, 0.35)
+			_foot_prev = v
+			_foot_seen = true
+			feet = "%.0fcm/s" % (_foot_speed * 100.0)
+	return "SKIN pet  clip=%s  t=%.2f  play=%d  clips=%d  foot=%s" % [
 		ap.current_animation, ap.current_animation_position, 1 if ap.is_playing() else 0,
-		ap.get_animation_list().size(), legs
+		ap.get_animation_list().size(), feet
 	]
