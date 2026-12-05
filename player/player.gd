@@ -537,6 +537,10 @@ func _try_fire() -> void:
 	bullet.add_collision_exception_with(self)
 	if _can_rpc():
 		shoot.rpc()
+	# Multiplayer: every other peer draws the same tracer from this event.
+	var net: Node = get_node_or_null("/root/Net")
+	if net != null and net.has_method("send_shot"):
+		net.send_shot(shoot_origin, shoot_dir)
 
 
 @rpc("call_local")

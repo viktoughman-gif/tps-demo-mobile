@@ -19,7 +19,7 @@ const MIN_OVERLAY_TIME: float = 0.75
 var _content: VBoxContainer = null
 var _status: Label = null
 var _overlay: Control = null  # borrowed from main; survives the scene swap
-var _multi: Dictionary = {}   # mode key -> true when the 2P pill is armed
+var _multi: Dictionary = {}   # mode key -> true when the multiplayer pill is armed
 var _lobby: Control = null
 var _pending_path: String = ""
 var _overlay_since: int = 0
@@ -107,7 +107,7 @@ func _ready() -> void:
 
 func _mode_row(text: String, hint: String, key: String, callback: Callable) -> Control:
 	# One row per mode: the big button starts the game, the pill next to it
-	# decides whether that start is a solo run or a 2P room.
+	# decides whether that start is a solo run or a multiplayer room.
 	var row: HBoxContainer = HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	var main: Button = _make_button(text, hint, callback)
@@ -125,7 +125,7 @@ func _mode_row(text: String, hint: String, key: String, callback: Callable) -> C
 	pill.pressed.connect(func() -> void:
 		var on: bool = not bool(_multi.get(key, false))
 		_multi[key] = on
-		pill.text = "2P" if on else "SOLO"
+		pill.text = "MP" if on else "SOLO"
 		pill.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35) if on else Color(0.72, 0.78, 0.9))
 	)
 	row.add_child(pill)
@@ -320,17 +320,17 @@ func _on_net_joined() -> void:
 	_set_buttons_enabled(true)
 	var key: String = Net.mode_id
 	var path: String = SANDBOX_SCENE
-	var label: String = "2P SANDBOX"
+	var label: String = "MP SANDBOX"
 	match key:
 		"level":
 			path = LEVEL_SCENE
-			label = "2P DEMO LEVEL"
+			label = "MP DEMO LEVEL"
 		"roll":
 			path = ROLL_SCENE
-			label = "2P ROLL RUN"
+			label = "MP ROLL RUN"
 		"chat":
 			path = CHAT_SCENE
-			label = "2P ROBOT CHAT"
+			label = "MP ROBOT CHAT"
 	if key == "level" and not LevelHost.has_level():
 		_status.text = "DOWNLOADING THE LEVEL PACK FOR BOTH PLAYERS..."
 		LevelHost.ensure(func() -> void: _begin_scene(path, label))

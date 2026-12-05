@@ -21,6 +21,7 @@ func _ready() -> void:
 	spawn_player()
 	Net.register_stage(self)
 	build_props()
+	_assign_net_ids()
 	_build_shooting_zone()
 	_build_cannon_zone()
 
@@ -136,6 +137,18 @@ func _build_cannon_zone() -> void:
 	add_child(node)
 
 
+func _assign_net_ids() -> void:
+	# Stable ids shared by both peers: the prop set is built from the same table,
+	# so index order is identical on every machine and transforms can be matched.
+	var i: int = 0
+	for node in get_tree().get_nodes_in_group(&"editor_prop"):
+		if not is_ancestor_of(node):
+			continue
+		if not node.has_meta(&"net_id"):
+			node.set_meta(&"net_id", i)
+		i += 1
+
+
 func spawn_player() -> void:
 	var player: CharacterBody3D = PlayerScene.instantiate()
 	player.name = "player"
@@ -144,8 +157,10 @@ func spawn_player() -> void:
 	add_child(player)
 	# Offsetting before add_child() reads a global transform on a node outside
 	# the tree, which Godot refuses and leaves both players stacked.
-	if Net.joined_flag and Net.local_id != 1:
-		player.global_position = player.global_position + Vector3(2.6, 0.3, 0.0)
+	if Net.joined_flag and Net.my_slot > 0:
+		# One lane per guest: stacking everyone on the same spot made the bodies
+		# push each other and the losers were flung upward.
+		player.global_position = player.global_position + Vector3(2.6 * float(Net.my_slot), 0.3, 0.0)
 	Net.register_player(player)
 
 

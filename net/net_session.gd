@@ -1,63 +1,68 @@
 extends Node
 
-# Two-player session layer.
+# Multiplayer session layer for 1-4 players.
 #
-# The web build cannot listen on a UDP port, so the only transport a browser can
-# offer is WebRTC: the host builds an offer, the two players swap one short code
-# each (offer -> answer) by copy/paste, and the data channels do the rest. No
-# relay server is involved, which is why there is a code to swap at all.
+# The web build cannot listen on a UDP port, so a browser uses WebRTC over a
+# public ntfy topic: the host opens a room, every guest posts a short "join"
+# message carrying its own tag, the host answers with one offer per guest and
+# the guest sends back one answer. That is a full mesh, so 2, 3 or 4 players
+# all work - a plain offer/answer pair only ever allowed two.
 #
-# On desktop/APK the same layer falls back to ENet on port 7777 so the sync code
-# can be exercised locally without a browser.
+# Desktop/APK falls back to ENet on port 7777, which is also how the fan-out is
+# verified locally without a browser.
 #
-# Replication is deliberately hand-rolled instead of leaning on the player scene's
-# MultiplayerSynchronizers: those are server-authoritative and drag the whole
-# physics/input graph along. Ten packets per second of position, facing, speed and
-# skin are enough for a co-op sandbox and behave the same on both transports.
+# Replication is hand-rolled: ten packets a second of position, facing, speed,
+# floor state, vertical speed and skin, plus prop transforms and shot tracers.
 
 signal status(text: String)
-signal code_ready(code: String)
+signal rooms_found(rooms: Array)
 signal joined
 signal failed(reason: String)
-signal mode_requested(mode_id: String)
 
 const PLAYER_SCENE: PackedScene = preload("res://player/player.tscn")
+const BULLET_SCENE: PackedScene = preload("res://player/bullet/bullet.tscn")
 const Skins: GDScript = preload("res://player/character_skins.gd")
 
 const ENET_PORT: int = 7777
+const MAX_PLAYERS: int = 4
 const SEND_INTERVAL: float = 0.08
-const CODE_DELAY: float = 1.4
+const PROP_INTERVAL: float = 0.2
 
-# Signalling without a server of our own: a public ntfy topic acts as a tiny
-# mailbox. The host posts one offer, the guest posts one answer, both poll the
-# same topic - so the players only swap a 6-character room code, never a wall
-# of SDP text.
 const RELAY: String = "https://ntfy.sh"
+const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
+const ROOM_TTL: int = 30
 
 var role: String = "off"          # off / host / client
 var transport: String = "none"    # none / webrtc / enet
 var mode_id: String = ""
 var local_id: int = 1
 var joined_flag: bool = false
+var room_code: String = ""
+var own_tag: String = ""
+var my_slot: int = 0        # 0 = host, 1..3 = guests, used to spread spawn points
 
 var _rtc: WebRTCMultiplayerPeer = null
 var _enet: ENetMultiplayerPeer = null
-var _conn: WebRTCPeerConnection = null
+var _links: Dictionary = {}       # host only: tag -> {conn, id, sdp, cands}
+var _conn: WebRTCPeerConnection = null   # guest only
+var _sdp: String = ""
 var _cands: Array = []
-var _offer_sdp: String = ""
-var _code_at: float = -1.0
-var room_code: String = ""
+var _next_peer_id: int = 2
+var _next_slot: int = 1
+var _peer_slot: Dictionary = {}
+
 var _post: HTTPRequest = null
 var _poll: HTTPRequest = null
+var _lobby_get: HTTPRequest = null
 var _poll_active: bool = false
 var _poll_at: float = 0.0
 var _since: int = 0
 var _deadline: int = 0
-var _pub_kind: String = ""
-var _pub_blob: String = ""
-var _answer_sent: bool = false
+var _lobby_at: float = 0.0
+var _lobby_since: int = 0
+var _heart_at: float = 0.0
 
 var _stage: Node = null
 var _local_player: Node3D = null
@@ -65,6 +70,10 @@ var _puppets: Dictionary = {}
 var _puppet_skin: Dictionary = {}
 var _puppet_state: Dictionary = {}
 var _send_t: float = 0.0
+var _prop_t: float = 0.0
+var _prop_cache: Dictionary = {}
+var _prop_seq: Dictionary = {}
+var _ghosts: Array = []
 
 
 func _ready() -> void:
@@ -75,30 +84,43 @@ func _ready() -> void:
 	_poll.timeout = 12.0
 	_poll.request_completed.connect(_on_poll_done)
 	add_child(_poll)
-	# Dev hooks: two processes on one machine, no lobby UI, for exercising the
-	# packet layer over ENet without a browser.
+	_lobby_get = HTTPRequest.new()
+	_lobby_get.timeout = 12.0
+	_lobby_get.request_completed.connect(_on_lobby_done)
+	add_child(_lobby_get)
+	# Dev hooks: several processes on one machine, no lobby UI.
 	var host_mode: String = OS.get_environment("NET_HOST_MODE")
 	if host_mode != "":
 		start_host.call_deferred(host_mode)
 	if OS.has_environment("NET_JOIN_DEV"):
 		start_join.call_deferred()
 	if OS.has_environment("NET_TEST_MOVE"):
-		# Headless harness: drive one axis so the other peer's puppet can be
-		# checked without a real keyboard.
 		var walk: Timer = Timer.new()
 		walk.wait_time = 4.0
 		walk.one_shot = true
 		walk.timeout.connect(func() -> void:
-			Input.action_press("move_left")
-			var turn: Timer = Timer.new()
-			turn.wait_time = 3.0
-			turn.one_shot = true
-			turn.timeout.connect(func() -> void:
-				Input.action_release("move_left"))
-			add_child(turn)
-			turn.start())
+			Input.action_press("move_left"))
 		add_child(walk)
 		walk.start()
+	if OS.has_environment("NET_TEST_PROP"):
+		var pm: Timer = Timer.new()
+		pm.wait_time = 6.0
+		pm.one_shot = true
+		pm.timeout.connect(func() -> void:
+			for n in get_tree().get_nodes_in_group(&"editor_prop"):
+				if n.has_meta(&"net_id") and int(n.get_meta(&"net_id")) == 0:
+					(n as Node3D).global_position += Vector3(2.0, 0.0, 0.0)
+					print("[net] moved prop0")
+					break)
+		add_child(pm)
+		pm.start()
+	if OS.has_environment("NET_TEST_SHOT"):
+		var sm: Timer = Timer.new()
+		sm.wait_time = 7.0
+		sm.one_shot = true
+		sm.timeout.connect(func() -> void: send_shot(Vector3(0.0, 1.4, 10.0), Vector3(0.0, 0.0, 1.0)))
+		add_child(sm)
+		sm.start()
 	if OS.has_environment("NET_DEBUG"):
 		var t: Timer = Timer.new()
 		t.wait_time = 1.0
@@ -110,11 +132,16 @@ func _ready() -> void:
 func _debug_dump() -> void:
 	if _local_player != null and is_instance_valid(_local_player):
 		print("[net] local id=%d pos=%s peers=%s" % [local_id, str(_local_player.global_position.snapped(Vector3.ONE * 0.1)), str(multiplayer.get_peers())])
+	for n in get_tree().get_nodes_in_group(&"editor_prop"):
+		if n.has_meta(&"net_id") and int(n.get_meta(&"net_id")) == 0:
+			print("[net] prop0 pos=%s" % str((n as Node3D).global_position.snapped(Vector3.ONE * 0.01)))
+			break
+	print("[net] ghosts=%d" % _ghosts.size())
 	for id in _puppets.keys():
 		var p: Node3D = _puppets[id]
 		if is_instance_valid(p):
 			var model: Node3D = p.get_node_or_null("PlayerModel")
-			print("[net] puppet %d pos=%s rot=%s model_rot=%s" % [int(id), str(p.global_position.snapped(Vector3.ONE * 0.1)), str(p.rotation_degrees.snapped(Vector3.ONE * 0.1)), str(model.rotation_degrees.snapped(Vector3.ONE * 0.1)) if model != null else "none"])
+			print("[net] puppet %d pos=%s model_rot=%s" % [int(id), str(p.global_position.snapped(Vector3.ONE * 0.1)), str(model.rotation_degrees.snapped(Vector3.ONE * 0.1)) if model != null else "none"])
 
 
 func is_multi() -> bool:
@@ -124,6 +151,12 @@ func is_multi() -> bool:
 func is_web() -> bool:
 	# NET_FORCE_WEB lets a desktop build exercise the browser signalling UI.
 	return OS.has_feature("web") or OS.has_environment("NET_FORCE_WEB")
+
+
+func player_count() -> int:
+	if not joined_flag:
+		return 1
+	return multiplayer.get_peers().size() + 1
 
 
 # ---------------------------------------------------------------- host / join
@@ -144,8 +177,8 @@ func start_join(code: String = "") -> void:
 	reset()
 	role = "client"
 	mode_id = ""
-	room_code = code.strip_edges().to_upper().replace(" ", "").replace("-", "")
-	room_code = room_code.substr(0, 6)
+	room_code = code.strip_edges().to_upper().replace(" ", "").replace("-", "").substr(0, 6)
+	own_tag = _new_tag()
 	if is_web():
 		transport = "webrtc"
 		_join_webrtc()
@@ -157,21 +190,32 @@ func start_join(code: String = "") -> void:
 func reset() -> void:
 	joined_flag = false
 	local_id = 1
-	_cands.clear()
-	_offer_sdp = ""
-	_code_at = -1.0
+	_sdp = ""
+	_offer_clean()
 	room_code = ""
+	own_tag = ""
 	_poll_active = false
+	_since = 0
 	_pub_kind = ""
 	_pub_blob = ""
-	_answer_sent = false
 	_since = 0
 	if _poll != null and _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		_poll.cancel_request()
 	_clear_puppets()
+	_clear_ghosts()
+	for tag in _links.keys():
+		var l: Dictionary = _links[tag]
+		var c = l.get("conn")
+		if c != null:
+			c.close()
+	_links.clear()
+	_peer_slot.clear()
+	_next_slot = 1
+	_next_peer_id = 2
+	my_slot = 0
 	if _conn != null:
 		_conn.close()
-		_conn = null
+	_conn = null
 	_rtc = null
 	_enet = null
 	if multiplayer.multiplayer_peer != null:
@@ -185,10 +229,18 @@ func leave() -> void:
 	reset()
 
 
-# ENet: same-machine / same-LAN verification path.
+func _offer_clean() -> void:
+	_cands.clear()
+	_offer_sdp = ""
+	_code_at = -1.0
+	_pub_kind = ""
+	_pub_blob = ""
+	_answer_sent = false
+
+
 func _host_enet() -> void:
 	_enet = ENetMultiplayerPeer.new()
-	if _enet.create_server(ENET_PORT, 1) != OK:
+	if _enet.create_server(ENET_PORT, MAX_PLAYERS - 1) != OK:
 		failed.emit("ENET PORT BUSY")
 		return
 	multiplayer.multiplayer_peer = _enet
@@ -206,13 +258,13 @@ func _join_enet() -> void:
 		failed.emit("ENET CONNECT FAILED")
 		return
 	multiplayer.multiplayer_peer = _enet
-	local_id = 2
 	_wire_peer_signals()
+	status.emit("CONNECTING...")
 	_retarget_local_id()
 
 
-# WebRTC: browser path. The offer/answer travel through a public ntfy topic,
-# so the players only share a short room code.
+# ------------------------------------------------------------- browser relay
+
 func _new_room_code() -> String:
 	var code: String = ""
 	for i in 6:
@@ -220,31 +272,31 @@ func _new_room_code() -> String:
 	return code
 
 
+func _new_tag() -> String:
+	var tag: String = ""
+	for i in 4:
+		tag += ROOM_ALPHABET[randi() % ROOM_ALPHABET.length()]
+	return tag
+
+
 func _topic() -> String:
 	return "tps2p-" + room_code.to_lower()
 
 
 func _host_webrtc() -> void:
-	if room_code == "":
-		room_code = _new_room_code()
+	room_code = _new_room_code()
 	_rtc = WebRTCMultiplayerPeer.new()
 	if _rtc.create_server() != OK:
 		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
-	_conn = _make_conn()
-	if _conn == null:
-		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
-		return
-	if _rtc.add_peer(_conn, 2) != OK:
-		failed.emit("2P NEEDS WEBRTC - OPEN THIS LINK IN CHROME OR SAFARI")
-		return
 	multiplayer.multiplayer_peer = _rtc
 	local_id = 1
 	_wire_peer_signals()
-	status.emit("OPENING ROOM...")
+	_since = int(Time.get_unix_time_from_system()) - 2
+	_poll_active = true
+	_poll_at = 0.0
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
-	if _conn.create_offer() != OK:
-		failed.emit("OFFER FAILED")
+	status.emit("ROOM %s OPEN - WAITING FOR PLAYERS" % room_code)
 
 
 func _join_webrtc() -> void:
@@ -253,69 +305,138 @@ func _join_webrtc() -> void:
 		return
 	status.emit("LOOKING FOR ROOM %s..." % room_code)
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
-	# A room opened seconds ago is still cached, so look back a few minutes and
-	# take the freshest offer for this code.
 	_since = int(Time.get_unix_time_from_system()) - 600
 	_poll_active = true
 	_poll_at = 0.0
+	_publish_raw("join|" + own_tag)
 
 
-func _make_conn() -> WebRTCPeerConnection:
+func _make_conn(tag: String) -> WebRTCPeerConnection:
 	var conn: WebRTCPeerConnection = WebRTCPeerConnection.new()
 	var cfg: Dictionary = {
 		"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}],
 	}
 	if conn.initialize(cfg) != OK:
 		return null
-	conn.session_description_created.connect(_on_local_description)
-	conn.ice_candidate_created.connect(_on_ice_candidate)
+	conn.session_description_created.connect(_on_local_description.bind(tag))
+	conn.ice_candidate_created.connect(_on_ice_candidate.bind(tag))
 	return conn
 
 
-func _on_local_description(type: String, sdp: String) -> void:
-	if _conn == null:
-		return
-	_conn.set_local_description(type, sdp)
-	# Candidates keep trickling after the description is ready, so the blob is
-	# only packed once gathering has had a moment to settle.
-	if type == "offer":
-		_offer_sdp = sdp
+func _on_local_description(type: String, sdp: String, tag: String) -> void:
+	if role == "host":
+		var l: Dictionary = _links.get(tag, {})
+		if l.is_empty():
+			return
+		l["sdp"] = sdp
+		_code_at = Time.get_ticks_msec() + 900.0
 		_pub_kind = "offer"
-		_pub_blob = ""
-		_code_at = Time.get_ticks_msec() + int(CODE_DELAY * 1000.0)
+		_pub_tag = tag
 	else:
-		_answer_sdp = sdp
+		_sdp = sdp
+		_code_at = Time.get_ticks_msec() + 900.0
 		_pub_kind = "answer"
-		_pub_blob = ""
-		_code_at = Time.get_ticks_msec() + int(CODE_DELAY * 1000.0)
+		_pub_tag = own_tag
 
 
-func _on_ice_candidate(media: String, index: int, name: String) -> void:
-	_cands.append({"m": media, "i": index, "n": name})
+func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> void:
+	if role == "host":
+		var l: Dictionary = _links.get(tag, {})
+		if l.is_empty():
+			return
+		(l["cands"] as Array).append({"m": media, "i": index, "n": name})
+	else:
+		_cands.append({"m": media, "i": index, "n": name})
 
 
-func _process(_delta: float) -> void:
+var _pub_tag: String = ""
+var _offer_sdp: String = ""
+var _code_at: float = -1.0
+var _pub_kind: String = ""
+var _pub_blob: String = ""
+var _answer_sent: bool = false
+
+# --------------------------------------------------------------- host links
+
+func _add_link(tag: String) -> void:
+	if _links.size() >= MAX_PLAYERS - 1:
+		_publish_raw("full|" + tag)
+		return
+	var conn: WebRTCPeerConnection = _make_conn(tag)
+	if conn == null:
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
+		return
+	var pid: int = _next_peer_id
+	_next_peer_id += 1
+	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": []}
+	if _rtc.add_peer(conn, pid) != OK:
+		_links.erase(tag)
+		return
+	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
+	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
+	conn.create_offer()
+
+
+func _apply_answer(tag: String, blob: Dictionary) -> void:
+	var l: Dictionary = _links.get(tag, {})
+	if l.is_empty():
+		return
+	var conn = l.get("conn")
+	if conn == null:
+		return
+	conn.set_remote_description("answer", str(blob.get("s", "")))
+	for c in blob.get("c", []):
+		conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
+
+
+func _accept_offer(blob: Dictionary, pid: int) -> void:
+	_poll_active = false
+	status.emit("ROOM FOUND  ·  CONNECTING...")
+	_rtc = WebRTCMultiplayerPeer.new()
+	if _rtc.create_client(pid) != OK:
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
+		return
+	_conn = _make_conn(own_tag)
+	if _conn == null:
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
+		return
+	if _rtc.add_peer(_conn, 1) != OK:
+		failed.emit("WEBRTC REFUSED - ROOM MAY BE FULL")
+		return
+	multiplayer.multiplayer_peer = _rtc
+	local_id = pid
+	_wire_peer_signals()
+	if _conn.set_remote_description("offer", str(blob.get("s", ""))) != OK:
+		failed.emit("OFFER APPLY FAILED")
+		return
+	for c in blob.get("c", []):
+		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
+
+
+# ------------------------------------------------------------------ packets
+
+func _process(delta: float) -> void:
 	if _code_at >= 0.0 and Time.get_ticks_msec() >= _code_at:
 		_code_at = -1.0
 		if _pub_kind == "offer":
-			_publish("offer", _pack_code("offer", _offer_sdp))
-			status.emit("ROOM %s  ·  WAITING FOR FRIEND" % room_code)
-			_since = int(Time.get_unix_time_from_system()) - 1
-			_poll_active = true
-			_poll_at = 0.0
+			var l: Dictionary = _links.get(_pub_tag, {})
+			if not l.is_empty():
+				var blob: String = _pack({"s": l["sdp"], "c": l["cands"]})
+				_publish_raw("offer|%s|%d|%s" % [_pub_tag, int(l["id"]), blob])
+				status.emit("ROOM %s  ·  %d/%d PLAYERS" % [room_code, multiplayer.get_peers().size() + 1, MAX_PLAYERS])
 		elif _pub_kind == "answer":
-			_publish("answer", _pack_code("answer", _answer_sdp))
-			status.emit("ANSWER SENT  ·  CONNECTING...")
+			_publish_raw("answer|%s|%s" % [_pub_tag, _pack({"s": _sdp, "c": _cands})])
+			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 		_pub_kind = ""
 	_tick_poll()
+	_tick_lobby(delta)
+	_tick_ghosts(delta)
 
 
-func _publish(kind: String, blob: String) -> void:
-	if _post == null:
+func _publish_raw(body: String) -> void:
+	if _post == null or room_code == "":
 		return
-	var body: String = kind + "|" + blob
-	var headers: PackedStringArray = PackedStringArray(["Content-Type: text/plain"])
-	var err: int = _post.request(RELAY + "/" + _topic(), headers, HTTPClient.METHOD_POST, body)
+	var err: int = _post.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if err != OK:
 		failed.emit("RELAY UNREACHABLE (%d)" % err)
 
@@ -325,7 +446,10 @@ func _tick_poll() -> void:
 		return
 	if int(Time.get_unix_time_from_system()) > _deadline:
 		_poll_active = false
-		failed.emit("NOBODY JOINED - CODE %s EXPIRED" % room_code)
+		if role == "host":
+			failed.emit("NO PLAYERS JOINED IN TIME - CODE %s" % room_code)
+		else:
+			failed.emit("ROOM %s NOT FOUND" % room_code)
 		return
 	if _poll == null or _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
@@ -351,83 +475,112 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 			continue
 		_since = maxi(_since, int(msg.get("time", _since)))
 		var payload: String = str(msg.get("message", ""))
-		var cut: int = payload.find("|")
-		if cut <= 0:
+		var parts: PackedStringArray = payload.split("|")
+		if parts.size() < 2:
 			continue
-		var kind: String = payload.substr(0, cut)
-		var blob: Dictionary = _unpack_code(payload.substr(cut + 1))
-		if blob.is_empty():
-			continue
-		if role == "host" and kind == "answer":
-			_accept_answer(blob)
-		elif role == "client" and kind == "offer":
-			_accept_offer(blob)
+		var kind: String = parts[0]
+		if role == "host":
+			if kind == "join" and not _links.has(parts[1]):
+				_add_link(parts[1])
+			elif kind == "answer" and parts.size() >= 3:
+				_apply_answer(parts[1], _unpack(parts[2]))
+			elif kind == "bye":
+				_drop_link(parts[1])
+		elif role == "client" and parts[1] == own_tag:
+			if kind == "offer" and parts.size() >= 4:
+				_accept_offer(_unpack(parts[3]), int(parts[2]))
+			elif kind == "full":
+				failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
 
 
-func _accept_offer(blob: Dictionary) -> void:
-	if role != "client" or _conn != null:
+func _drop_link(tag: String) -> void:
+	var l: Dictionary = _links.get(tag, {})
+	if l.is_empty():
 		return
-	_poll_active = false
-	status.emit("ROOM FOUND  ·  BUILDING ANSWER...")
-	_rtc = WebRTCMultiplayerPeer.new()
-	if _rtc.create_client(2) != OK:
-		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
-		return
-	_conn = _make_conn()
-	if _conn == null:
-		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
-		return
-	if _rtc.add_peer(_conn, 1) != OK:
-		failed.emit("2P NEEDS WEBRTC - OPEN THIS LINK IN CHROME OR SAFARI")
-		return
-	multiplayer.multiplayer_peer = _rtc
-	local_id = 2
-	_wire_peer_signals()
-	if _conn.set_remote_description("offer", str(blob.get("s", ""))) != OK:
-		failed.emit("OFFER APPLY FAILED")
-		return
-	for c in blob.get("c", []):
-		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
+	_links.erase(tag)
+	var conn = l.get("conn")
+	if conn != null:
+		conn.close()
 
 
-var _answer_sdp: String = ""
-
-
-func _accept_answer(blob: Dictionary) -> void:
-	if role != "host" or _conn == null or _answer_sent:
-		return
-	_answer_sent = true
-	_poll_active = false
-	status.emit("FRIEND FOUND  ·  CONNECTING...")
-	if _conn.set_remote_description("answer", str(blob.get("s", ""))) != OK:
-		failed.emit("ANSWER APPLY FAILED")
-		return
-	for c in blob.get("c", []):
-		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
-
-
-func _pack_code(kind: String, sdp: String) -> String:
-	# SDP is extremely repetitive, so gzip turns a 4-6 KB blob into a few
-	# hundred bytes before base64: small enough for one relay message.
-	var blob: Dictionary = {"t": kind, "s": sdp, "c": _cands}
+func _pack(blob: Dictionary) -> String:
 	var raw: String = JSON.stringify(blob)
-	var packed: PackedByteArray = raw.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
-	return Marshalls.raw_to_base64(packed)
+	return Marshalls.raw_to_base64(raw.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP))
 
 
-func _unpack_code(code: String) -> Dictionary:
-	var cleaned: String = code.strip_edges().replace("\n", "").replace("\r", "").replace(" ", "")
-	var bytes: PackedByteArray = Marshalls.base64_to_raw(cleaned)
-	var raw: String = ""
-	if not bytes.is_empty():
-		raw = bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()
-	if raw.is_empty():
-		raw = Marshalls.base64_to_utf8(cleaned)
+func _unpack(code: String) -> Dictionary:
+	var bytes: PackedByteArray = Marshalls.base64_to_raw(code.strip_edges())
+	if bytes.is_empty():
+		return {}
+	var raw: String = bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw)
-	if parsed is Dictionary:
-		return parsed
-	return {}
+	return parsed if parsed is Dictionary else {}
 
+
+# ------------------------------------------------------------- room discovery
+
+func scan_rooms(on: bool) -> void:
+	if not on:
+		_lobby_since = 0
+		return
+	_lobby_since = int(Time.get_unix_time_from_system()) - 40
+	_lobby_at = 0.0
+
+
+func _tick_lobby(delta: float) -> void:
+	# Hosts advertise their open room; guests read the same public board. That is
+	# what removes the "type the code" step: the room simply appears in the list.
+	if role == "host" and room_code != "":
+		_heart_at -= delta
+		if _heart_at <= 0.0:
+			_heart_at = 5.0
+			var body: String = "room|%s|%s|%d" % [room_code, mode_id, player_count()]
+			_post.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
+	if role != "client" and role != "off":
+		return
+	if _lobby_since == 0:
+		return
+	if _lobby_get == null or _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if now < _lobby_at:
+		return
+	_lobby_at = now + 2.0
+	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
+
+
+func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code != 200:
+		return
+	var now: int = int(Time.get_unix_time_from_system())
+	var found: Dictionary = {}
+	for line in body.get_string_from_utf8().split("\n", false):
+		var parsed: Variant = JSON.parse_string(line)
+		if not parsed is Dictionary:
+			continue
+		var msg: Dictionary = parsed
+		if str(msg.get("event", "")) != "message":
+			continue
+		var parts: PackedStringArray = str(msg.get("message", "")).split("|")
+		if parts.size() < 3 or parts[0] != "room":
+			continue
+		if now - int(msg.get("time", 0)) > ROOM_TTL:
+			continue
+		if parts[1] == room_code:
+			continue
+		var count: int = int(parts[3]) if parts.size() >= 4 else 2
+		if count >= MAX_PLAYERS:
+			continue
+		found[parts[1]] = {"code": parts[1], "mode": parts[2], "count": count}
+	if found.size() > 0 or _rooms_visible:
+		_rooms_visible = found.size() > 0
+		rooms_found.emit(found.values())
+
+
+var _rooms_visible: bool = false
+
+
+# ---------------------------------------------------------------- connections
 
 func _wire_peer_signals() -> void:
 	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
@@ -437,15 +590,20 @@ func _wire_peer_signals() -> void:
 
 
 func _on_peer_connected(id: int) -> void:
-	# ENet hands each client a random unique id, not 2, so the body and its input
-	# synchronizer must be stamped with the id the session actually reports.
 	if role == "client":
 		local_id = int(multiplayer.get_unique_id())
 	if role == "host":
-		rpc_id(id, "_net_mode", mode_id)
-		joined_flag = true
-		_strip_sync()
-		joined.emit()
+		if not _peer_slot.has(id):
+			_peer_slot[id] = _next_slot
+			_next_slot += 1
+		rpc_id(id, "_net_mode", mode_id, int(_peer_slot[id]))
+		if not joined_flag:
+			joined_flag = true
+			_strip_sync()
+			joined.emit()
+		else:
+			_ensure_puppet(id)
+			status.emit("PLAYER %d JOINED  ·  %d PLAYERS" % [id, player_count()])
 	else:
 		status.emit("CONNECTED, WAITING FOR MODE...")
 
@@ -453,12 +611,13 @@ func _on_peer_connected(id: int) -> void:
 func _on_peer_disconnected(id: int) -> void:
 	_drop_puppet(id)
 	if joined_flag:
-		status.emit("PLAYER LEFT")
+		status.emit("PLAYER %d LEFT" % id)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _net_mode(mode: String) -> void:
+func _net_mode(mode: String, slot: int = 0) -> void:
 	local_id = int(multiplayer.get_unique_id())
+	my_slot = slot
 	mode_id = mode
 	joined_flag = true
 	_strip_sync()
@@ -471,6 +630,8 @@ func register_stage(stage: Node) -> void:
 	_stage = stage
 	_retarget_local_id()
 	_strip_sync()
+	_prop_cache.clear()
+	_prop_seq.clear()
 	if not joined_flag:
 		return
 	for id in multiplayer.get_peers():
@@ -483,27 +644,17 @@ func register_player(player: Node3D) -> void:
 
 
 func _strip_sync() -> void:
-	# In a 2P session the stock synchronizers would replicate a node the other
-	# peer never created, so the hand-rolled packets are the only channel.
 	if _local_player == null or not is_instance_valid(_local_player):
 		return
-	# Do NOT free them: the player script reads input through InputSynchronizer.
-	# An empty replication config keeps the local data carrier alive while
-	# stopping the replication of node paths the other peer never created.
 	_mute_sync(_local_player)
 
 
 func _retarget_local_id() -> void:
-	# A scene is usually built once the role is known, but the dev harness and
-	# a host that re-enters a scene can have a body stamped "1" already.
 	var body: Node3D = _local_player
 	if body == null or not is_instance_valid(body) or local_id <= 0:
 		return
 	if int(body.get("player_id")) == local_id:
 		return
-	# Renaming a node that is already registered with the multiplayer API
-	# breaks every stored node path, so the local body keeps a fixed name and
-	# only its player_id changes.
 	body.set("player_id", local_id)
 
 
@@ -536,9 +687,6 @@ func _process_state(delta: float) -> void:
 		if _local_player == null:
 			return
 	var speed: float = Vector2(_local_player.velocity.x, _local_player.velocity.z).length()
-	# The controller turns PlayerModel, not the root, so the root yaw is always
-	# zero. Reading the model basis is what makes the other player face the way
-	# it is actually walking.
 	var yaw: float = _model_yaw(_local_player)
 	var on_floor: bool = true
 	if _local_player.has_method("is_on_floor"):
@@ -560,12 +708,11 @@ func _skin_id() -> String:
 
 func _physics_process(delta: float) -> void:
 	_process_state(delta)
+	_sync_props(delta)
 	_tick_puppets(delta)
 
 
 func _tick_puppets(delta: float) -> void:
-	# 12 packets a second is not enough to look smooth on its own, so the puppet
-	# glides toward the newest packet instead of snapping to it.
 	if not joined_flag:
 		return
 	var w: float = clampf(delta * 12.0, 0.0, 1.0)
@@ -580,7 +727,7 @@ func _tick_puppets(delta: float) -> void:
 			var q_from: Quaternion = model.transform.basis.get_rotation_quaternion()
 			var q_to: Quaternion = Basis(Vector3.UP, float(st["yaw"])).get_rotation_quaternion()
 			model.transform.basis = Basis(q_from.slerp(q_to, w))
-		_drive_puppet(id, body, float(st["yaw"]), float(st["speed"]), str(st["skin"]), bool(st["floor"]), float(st["vy"]))
+		_drive_puppet(int(id), body, float(st["yaw"]), float(st["speed"]), str(st["skin"]), bool(st["floor"]), float(st["vy"]))
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
@@ -605,9 +752,8 @@ func _ensure_puppet(id: int) -> Node3D:
 		return null
 	var body: Node3D = PLAYER_SCENE.instantiate()
 	body.name = "peer_%d" % id
-	# A puppet is a body, not a second controller: dropping the script removes
-	# every rpc and HUD it would otherwise fire on node paths this peer does not
-	# have, which is what flooded the session with "node not found" every frame.
+	# A ghost body, not a second controller: dropping the script removes every
+	# rpc and HUD it would fire on node paths this peer does not own.
 	body.set_script(null)
 	_strip_ghost(body)
 	var cam: Camera3D = body.get_node_or_null("CameraBase/CameraRot/SpringArm3D/Camera3D")
@@ -619,7 +765,6 @@ func _ensure_puppet(id: int) -> Node3D:
 
 
 func _strip_ghost(node: Node) -> void:
-	# Called before the node enters the tree, so nothing has registered yet.
 	var doomed: Array = []
 	for child in node.get_children():
 		if child is MultiplayerSynchronizer or child is Control or child is CanvasLayer:
@@ -633,11 +778,8 @@ func _strip_ghost(node: Node) -> void:
 
 func _drive_puppet(_id: int, body: Node3D, _yaw: float, speed: float, skin: String, on_floor: bool = true, vy: float = 0.0) -> void:
 	if skin.begins_with("pet_"):
-		# Real floor/jump state, otherwise the animal only ever idles and walks
-		# and every jump the sender makes is invisible on this side.
 		Skins.update_pet(body, speed, on_floor, vy)
 		return
-	# Robot/blocky bodies follow the stock AnimationTree walk blend space.
 	var tree: AnimationTree = body.get_node_or_null("AnimationTree")
 	if tree == null:
 		return
@@ -656,6 +798,7 @@ func _drop_puppet(id: int) -> void:
 			p.queue_free()
 		_puppets.erase(id)
 	_puppet_skin.erase(id)
+	_puppet_state.erase(id)
 
 
 func _clear_puppets() -> void:
@@ -666,9 +809,118 @@ func _clear_puppets() -> void:
 	_puppet_state.clear()
 
 
+# ----------------------------------------------------------------- prop sync
+
+func _sync_props(delta: float) -> void:
+	# The sandbox editor moves/rotates/scales props locally. Every prop that
+	# carries a net_id is compared against the last sent transform, so only the
+	# object actually being dragged costs a packet.
+	if not joined_flag or _stage == null or not is_instance_valid(_stage):
+		return
+	_prop_t += delta
+	if _prop_t < PROP_INTERVAL:
+		return
+	_prop_t = 0.0
+	var sent: int = 0
+	for node in get_tree().get_nodes_in_group(&"editor_prop"):
+		if sent >= 6:
+			break
+		var n: Node3D = node as Node3D
+		if n == null or not n.has_meta(&"net_id"):
+			continue
+		if not _stage.is_ancestor_of(n):
+			continue
+		var id: int = int(n.get_meta(&"net_id"))
+		var xf: Transform3D = n.global_transform
+		var prev: Variant = _prop_cache.get(id)
+		if prev != null and (prev as Transform3D).is_equal_approx(xf):
+			continue
+		_prop_cache[id] = xf
+		rpc("_net_prop", id, xf, Time.get_ticks_msec())
+		sent += 1
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _net_prop(id: int, xf: Transform3D, seq: int) -> void:
+	if _stage == null or not is_instance_valid(_stage):
+		return
+	for node in get_tree().get_nodes_in_group(&"editor_prop"):
+		var n: Node3D = node as Node3D
+		if n == null or not n.has_meta(&"net_id"):
+			continue
+		if not _stage.is_ancestor_of(n):
+			continue
+		if int(n.get_meta(&"net_id")) == id:
+			# Newest edit wins: a peer that had not seen the edit yet would else
+			# send its old transform straight back and undo it.
+			if int(_prop_seq.get(id, 0)) > seq:
+				return
+			_prop_seq[id] = seq
+			n.global_transform = xf
+			_prop_cache[id] = xf
+			return
+
+
+# --------------------------------------------------------------- shot tracers
+
+func send_shot(origin: Vector3, dir: Vector3) -> void:
+	if not joined_flag:
+		return
+	rpc("_net_shot", local_id, origin, dir)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _net_shot(id: int, origin: Vector3, dir: Vector3) -> void:
+	if id == local_id or not joined_flag:
+		return
+	if _stage == null or not is_instance_valid(_stage):
+		return
+	_spawn_ghost(origin, dir)
+
+
+func _spawn_ghost(origin: Vector3, dir: Vector3) -> void:
+	# The bullet scene only simulates on a server, so a remote round would freeze
+	# at the muzzle. A ghost is moved here instead and only draws the tracer.
+	var ghost: Node3D = BULLET_SCENE.instantiate()
+	_stage.add_child(ghost)
+	ghost.global_transform.origin = origin
+	if dir.length() > 0.001:
+		ghost.look_at(origin + dir.normalized())
+	if ghost.has_method("arm"):
+		ghost.call("arm")
+	ghost.set_physics_process(false)
+	var shape: CollisionShape3D = ghost.get_node_or_null("CollisionShape3D")
+	if shape != null:
+		shape.disabled = true
+	_ghosts.append({"node": ghost, "dir": dir.normalized(), "t": 0.0})
+
+
+func _tick_ghosts(delta: float) -> void:
+	for i in range(_ghosts.size() - 1, -1, -1):
+		var g: Dictionary = _ghosts[i]
+		var node: Node3D = g["node"]
+		if not is_instance_valid(node):
+			_ghosts.remove_at(i)
+			continue
+		g["t"] = float(g["t"]) + delta
+		if float(g["t"]) > 4.0:
+			node.queue_free()
+			_ghosts.remove_at(i)
+			continue
+		node.global_transform.origin = node.global_transform.origin + (g["dir"] as Vector3) * 20.0 * delta
+
+
+func _clear_ghosts() -> void:
+	for g in _ghosts:
+		var node = g.get("node")
+		if is_instance_valid(node):
+			node.queue_free()
+	_ghosts.clear()
+
+
 func status_text() -> String:
 	if role == "off":
 		return "SOLO"
 	if role == "host":
-		return "HOST"
+		return "HOST %d/%d" % [player_count(), MAX_PLAYERS]
 	return "CLIENT"
