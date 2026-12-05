@@ -120,9 +120,13 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	var path: String = _pet_path(id)
 	if path == "":
 		return
-	var animal: Node3D = Catalog.build(path, "Idle")
+	var animal: Node3D = Catalog.build(path, "")
 	if animal == null:
 		return
+	var ap: AnimationPlayer = Catalog.find_player(animal)
+	if ap != null:
+		_make_loops(ap)
+		ap.play("Idle", 0.1)
 	var box: AABB = _aabb(animal)
 	var height: float = maxf(box.size.y, 0.001)
 	var holder: Node3D = Node3D.new()
@@ -178,6 +182,18 @@ static func _clear_pet(player: Node3D) -> void:
 	_pet_clip = ""
 
 
+static func _make_loops(ap: AnimationPlayer) -> void:
+	# The kit's clips are authored as one-shots. Idle/Walk/Run are locomotion
+	# cycles, so without this they play once, stop, and the animal freezes in a
+	# half-step - which reads exactly like "the animation never changes".
+	for name in ["Idle", "Walk", "Walk_Back", "Run", "Jump_Air"]:
+		if not ap.has_animation(name):
+			continue
+		var anim: Animation = ap.get_animation(name)
+		if anim != null and anim.loop_mode == Animation.LOOP_NONE:
+			anim.loop_mode = Animation.LOOP_LINEAR
+
+
 static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
 	if player == null or _pet_id == "":
 		return
@@ -198,6 +214,14 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 	elif speed > 0.22:
 		clip = "Walk"
 	if clip == _pet_clip:
+		# Same clip: keep the stride in step with the real speed so the feet do
+		# not skate. Walk is authored around a 2 m/s stride, Run around 5.
+		if clip == "Walk":
+			ap.speed_scale = clampf(speed / 2.0, 0.55, 1.5)
+		elif clip == "Run":
+			ap.speed_scale = clampf(speed / 5.0, 0.7, 1.5)
+		else:
+			ap.speed_scale = 1.0
 		return
 	if not ap.has_animation(clip):
 		for fallback in ["Run", "Walk", "Idle"]:
@@ -205,6 +229,7 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 				clip = fallback
 				break
 	_pet_clip = clip
+	ap.speed_scale = clampf(speed / (2.0 if clip == "Walk" else 5.0), 0.55, 1.5) if clip in ["Walk", "Run"] else 1.0
 	ap.play(clip, 0.15)
 
 

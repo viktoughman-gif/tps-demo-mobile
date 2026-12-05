@@ -11,11 +11,17 @@ const SANDBOX_SCENE: String = "res://sandbox/sandbox.tscn"
 const ROLL_SCENE: String = "res://roll/roll.tscn"
 const CHAT_SCENE: String = "res://chat/chat.tscn"
 
+const LoadingOverlay = preload("res://menu/loading_overlay.gd")
+
 var _content: VBoxContainer = null
 var _status: Label = null
+var _overlay: Control = null
+var _pending_path: String = ""
 
 
 func _ready() -> void:
+	_overlay = LoadingOverlay.new()
+	add_child(_overlay)
 	var bg: ColorRect = ColorRect.new()
 	bg.color = Color(0.043, 0.055, 0.075)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -117,15 +123,19 @@ func _panel_style(fill: Color, border: Color) -> StyleBoxFlat:
 func _on_level() -> void:
 	_status.text = ""
 	if LevelHost.has_level():
-		replace_main_scene.emit(ResourceLoader.load(LEVEL_SCENE))
+		_begin_scene(LEVEL_SCENE, "LOADING DEMO LEVEL")
 		return
 	_set_buttons_enabled(false)
+	_overlay.open("DOWNLOADING LEVEL")
+	_overlay.set_note("first run only - cached afterwards")
 	_status.add_theme_color_override("font_color", Color(0.95, 0.72, 0.35))
 	_status.text = "DOWNLOADING LEVEL 0%"
 	var on_progress: Callable = func(ratio: float) -> void:
 		_status.text = "DOWNLOADING LEVEL %d%%" % int(ratio * 100.0)
+		_overlay.set_progress(ratio)
 	var on_fail: Callable = func(reason: String) -> void:
 		_status.text = reason
+		_overlay.set_note(reason)
 		_set_buttons_enabled(true)
 	LevelHost.progress.connect(on_progress, CONNECT_ONE_SHOT)
 	LevelHost.failed.connect(on_fail, CONNECT_ONE_SHOT)
@@ -138,8 +148,7 @@ func _on_level() -> void:
 			return
 		_status.add_theme_color_override("font_color", Color(0.55, 0.9, 0.72))
 		_status.text = "LEVEL READY"
-		_set_buttons_enabled(true)
-		replace_main_scene.emit(ResourceLoader.load(LEVEL_SCENE))
+		_begin_scene(LEVEL_SCENE, "LOADING DEMO LEVEL")
 	)
 
 
@@ -151,17 +160,55 @@ func _set_buttons_enabled(on: bool) -> void:
 
 func _on_sandbox() -> void:
 	_status.text = ""
-	replace_main_scene.emit(ResourceLoader.load(SANDBOX_SCENE))
+	_begin_scene(SANDBOX_SCENE, "LOADING SANDBOX")
 
 
 func _on_roll() -> void:
 	_status.text = ""
-	replace_main_scene.emit(ResourceLoader.load(ROLL_SCENE))
+	_begin_scene(ROLL_SCENE, "LOADING ROLL RUN")
 
 
 func _on_chat() -> void:
 	_status.text = ""
-	replace_main_scene.emit(ResourceLoader.load(CHAT_SCENE))
+	_begin_scene(CHAT_SCENE, "LOADING ROBOT CHAT")
+
+
+# Scene hand-off: the spinner is drawn first, the scene is read on a worker
+# thread, and only then does the switch happen. Reading it on the main thread
+# was what froze the screen: the frame that would have shown the click never got
+# presented.
+func _begin_scene(path: String, label: String) -> void:
+	_set_buttons_enabled(false)
+	_overlay.open(label)
+	var err: int = ResourceLoader.load_threaded_request(path, "PackedScene", true)
+	if err != OK:
+		replace_main_scene.emit(ResourceLoader.load(path))
+		return
+	_pending_path = path
+	set_process(true)
+
+
+func _process(_delta: float) -> void:
+	if _pending_path == "":
+		return
+	var status: int = ResourceLoader.load_threaded_get_status(_pending_path)
+	if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		return
+	if status == ResourceLoader.THREAD_LOAD_LOADED:
+		var scene: PackedScene = ResourceLoader.load_threaded_get(_pending_path) as PackedScene
+		_pending_path = ""
+		set_process(false)
+		_overlay.set_note("building scene...")
+		# Two frames: one to present the spinner, one to let it animate once, so
+		# the hand-off never looks like a dead screen even on a slow phone.
+		await get_tree().process_frame
+		await get_tree().process_frame
+		replace_main_scene.emit(scene)
+		return
+	_pending_path = ""
+	set_process(false)
+	_overlay.set_note("LOAD FAILED - TAP AGAIN")
+	_set_buttons_enabled(true)
 
 
 func _on_exit() -> void:
