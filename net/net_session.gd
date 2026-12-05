@@ -42,6 +42,8 @@ var joined_flag: bool = false
 var room_code: String = ""
 var own_tag: String = ""
 var my_slot: int = 0        # 0 = host, 1..3 = guests, used to spread spawn points
+var room_password: String = ""   # host only, empty means the room is open
+var join_password: String = ""   # guest only, "" unless the room asked for one
 
 var _rtc: WebRTCMultiplayerPeer = null
 var _enet: ENetMultiplayerPeer = null
@@ -54,6 +56,10 @@ var _next_slot: int = 1
 var _peer_slot: Dictionary = {}
 
 var _post: HTTPRequest = null
+var _lpost: HTTPRequest = null
+var _outbox: Array = []           # publishes queue: one HTTPRequest at a time
+var _join_at: float = 0.0         # guest: when it last asked to join
+var _join_tries: int = 0
 var _poll: HTTPRequest = null
 var _lobby_get: HTTPRequest = null
 var _poll_active: bool = false
@@ -84,6 +90,9 @@ func _ready() -> void:
 	_poll.timeout = 12.0
 	_poll.request_completed.connect(_on_poll_done)
 	add_child(_poll)
+	_lpost = HTTPRequest.new()
+	_lpost.timeout = 12.0
+	add_child(_lpost)
 	_lobby_get = HTTPRequest.new()
 	_lobby_get.timeout = 12.0
 	_lobby_get.request_completed.connect(_on_lobby_done)
@@ -91,7 +100,7 @@ func _ready() -> void:
 	# Dev hooks: several processes on one machine, no lobby UI.
 	var host_mode: String = OS.get_environment("NET_HOST_MODE")
 	if host_mode != "":
-		start_host.call_deferred(host_mode)
+		start_host.call_deferred(host_mode, OS.get_environment("NET_HOST_PW"))
 	if OS.has_environment("NET_JOIN_DEV"):
 		start_join.call_deferred()
 	if OS.has_environment("NET_TEST_MOVE"):
@@ -161,10 +170,11 @@ func player_count() -> int:
 
 # ---------------------------------------------------------------- host / join
 
-func start_host(mode: String) -> void:
+func start_host(mode: String, password: String = "") -> void:
 	reset()
 	role = "host"
 	mode_id = mode
+	room_password = password.strip_edges()
 	if is_web():
 		transport = "webrtc"
 		_host_webrtc()
@@ -173,10 +183,13 @@ func start_host(mode: String) -> void:
 		_host_enet()
 
 
-func start_join(code: String = "") -> void:
+func start_join(code: String = "", password: String = "") -> void:
 	reset()
 	role = "client"
 	mode_id = ""
+	join_password = password.strip_edges()
+	_join_tries = 0
+	_join_at = 0.0
 	room_code = code.strip_edges().to_upper().replace(" ", "").replace("-", "").substr(0, 6)
 	own_tag = _new_tag()
 	if is_web():
@@ -213,6 +226,10 @@ func reset() -> void:
 	_next_slot = 1
 	_next_peer_id = 2
 	my_slot = 0
+	room_password = ""
+	join_password = ""
+	_outbox.clear()
+	_join_at = 0.0
 	if _conn != null:
 		_conn.close()
 	_conn = null
@@ -286,7 +303,11 @@ func _topic() -> String:
 func _host_webrtc() -> void:
 	room_code = _new_room_code()
 	_rtc = WebRTCMultiplayerPeer.new()
-	if _rtc.create_server() != OK:
+	if OS.has_environment("NET_FAKE_RTC"):
+		# Dev only: desktop has no WebRTC extension, so signalling can still be
+		# exercised against a real browser host or with curl.
+		pass
+	elif _rtc.create_server() != OK:
 		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	multiplayer.multiplayer_peer = _rtc
@@ -312,7 +333,8 @@ func _join_webrtc() -> void:
 	_since = int(Time.get_unix_time_from_system()) - 600
 	_poll_active = true
 	_poll_at = 0.0
-	_publish_raw("join|" + own_tag)
+	_join_at = Time.get_ticks_msec() / 1000.0
+	_publish_raw("join|%s|%s" % [own_tag, join_password])
 
 
 func _make_conn(tag: String) -> WebRTCPeerConnection:
@@ -432,17 +454,48 @@ func _process(delta: float) -> void:
 			_publish_raw("answer|%s|%s" % [_pub_tag, _pack({"s": _sdp, "c": _cands})])
 			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 		_pub_kind = ""
+	_flush_outbox()
+	_tick_join_watch()
 	_tick_poll()
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
 
 
-func _publish_raw(body: String) -> void:
-	if _post == null or room_code == "":
+func _tick_join_watch() -> void:
+	# A guest that got no answer is not left staring at a spinner: it re-asks once
+	# or twice and then says so.
+	if role != "client" or joined_flag or _join_at <= 0.0:
 		return
-	var err: int = _post.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
-	if err != OK:
-		failed.emit("RELAY UNREACHABLE (%d)" % err)
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if _poll_active and now - _join_at > 8.0 and _join_tries < 2:
+		_join_tries += 1
+		_join_at = now
+		status.emit("NO ANSWER YET - ASKING AGAIN")
+		_publish_raw("join|%s|%s" % [own_tag, join_password])
+	if now - _join_at > 16.0 and _join_tries >= 2:
+		_join_at = 0.0
+		_poll_active = false
+		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
+
+
+func _publish_raw(body: String) -> void:
+	if room_code == "":
+		return
+	# One HTTPRequest cannot run two transfers, and a dropped offer used to mean a
+	# guest hanging on "CONNECTING..." forever, so publishes are queued.
+	_outbox.append(body)
+
+
+func _flush_outbox() -> void:
+	if _outbox.is_empty() or _post == null:
+		return
+	if _post.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var body: String = _outbox[0]
+	if _post.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body) == OK:
+		_outbox.remove_at(0)
+		if OS.has_environment("NET_DEBUG"):
+			print("[net] posted %s" % body.substr(0, 20))
 
 
 func _tick_poll() -> void:
@@ -458,15 +511,20 @@ func _tick_poll() -> void:
 	if now < _poll_at:
 		return
 	_poll_at = now + 1.0
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
-	if _poll.request(url, PackedStringArray(), HTTPClient.METHOD_GET) != OK:
-		_poll_at = now + 3.0
+	var err: int = _poll.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+	if OS.has_environment("NET_DEBUG") and err != OK:
+		print("[net] poll request failed %d" % err)
 
 
 func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if code != 200:
 		return
 	var text: String = body.get_string_from_utf8()
+	if OS.has_environment("NET_DEBUG") and text.strip_edges() != "":
+		print("[net] poll %d bytes code=%d role=%s" % [text.length(), code, role])
 	for line in text.split("\n", false):
 		var parsed: Variant = JSON.parse_string(line)
 		if not parsed is Dictionary:
@@ -474,14 +532,22 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 		var msg: Dictionary = parsed
 		if str(msg.get("event", "")) != "message":
 			continue
-		_since = maxi(_since, int(msg.get("time", _since)))
+		# ntfy treats "since" as inclusive: step past the message or the same
+		# join is handed to us again on the next poll.
+		_since = maxi(_since, int(msg.get("time", _since)) + 1)
 		var payload: String = str(msg.get("message", ""))
 		var parts: PackedStringArray = payload.split("|")
 		if parts.size() < 2:
 			continue
 		var kind: String = parts[0]
+		if OS.has_environment("NET_DEBUG"):
+			print("[net] %s saw %s" % [role, payload.substr(0, 20)])
 		if role == "host":
 			if kind == "join" and not _links.has(parts[1]):
+				var given: String = parts[2] if parts.size() >= 3 else ""
+				if room_password != "" and given != room_password:
+					_publish_raw("deny|" + parts[1])
+					continue
 				_add_link(parts[1])
 			elif kind == "answer" and parts.size() >= 3:
 				_apply_answer(parts[1], _unpack(parts[2]))
@@ -490,7 +556,12 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 		elif role == "client" and parts[1] == own_tag:
 			if kind == "offer" and parts.size() >= 4:
 				_accept_offer(_unpack(parts[3]), int(parts[2]))
+			elif kind == "deny":
+				_join_at = 0.0
+				_poll_active = false
+				failed.emit("WRONG ROOM CODE")
 			elif kind == "full":
+				_join_at = 0.0
 				failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
 
 
@@ -535,8 +606,8 @@ func _tick_lobby(delta: float) -> void:
 		_heart_at -= delta
 		if _heart_at <= 0.0:
 			_heart_at = 5.0
-			var body: String = "room|%s|%s|%d" % [room_code, mode_id, player_count()]
-			_post.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
+			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
+			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if role != "client" and role != "off":
 		return
 	if _lobby_since == 0:
@@ -572,7 +643,8 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 		var count: int = int(parts[3]) if parts.size() >= 4 else 2
 		if count >= MAX_PLAYERS:
 			continue
-		found[parts[1]] = {"code": parts[1], "mode": parts[2], "count": count}
+		var locked: bool = parts.size() >= 5 and parts[4] == "1"
+		found[parts[1]] = {"code": parts[1], "mode": parts[2], "count": count, "locked": locked}
 	if found.size() > 0 or _rooms_visible:
 		_rooms_visible = found.size() > 0
 		rooms_found.emit(found.values())

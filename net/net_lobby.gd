@@ -13,6 +13,14 @@ var _status: Label = null
 var _rooms_head: Label = null
 var _rooms_box: VBoxContainer = null
 var _buttons: HBoxContainer = null
+var _lock: Button = null
+var _lock_on: bool = false
+var _back: Button = null
+var _pad_view: VBoxContainer = null
+var _pad_head: Label = null
+var _pad_slots: Label = null
+var _pad_text: String = ""
+var _pad_code: String = ""
 var _mode_id: String = ""
 var _mode_label: String = ""
 
@@ -72,7 +80,40 @@ func _ready() -> void:
 	_col.add_child(_buttons)
 	_buttons.add_child(_pill("CREATE ROOM", _on_host))
 	_buttons.add_child(_pill("REFRESH", _on_refresh))
-	_col.add_child(_pill("BACK", _on_back))
+	_lock = _pill("ROOM CODE  ·  OFF", _toggle_lock)
+	_lock.custom_minimum_size = Vector2(0, 52)
+	_lock.add_theme_font_size_override("font_size", 19)
+	_col.add_child(_lock)
+	_back = _pill("BACK", _on_back)
+	_col.add_child(_back)
+
+	# Four digit entry view, only ever shown for a room that is actually locked.
+	_pad_view = VBoxContainer.new()
+	_pad_view.add_theme_constant_override("separation", 8)
+	_pad_view.visible = false
+	_col.add_child(_pad_view)
+	_pad_head = Label.new()
+	_pad_head.add_theme_font_size_override("font_size", 18)
+	_pad_head.add_theme_color_override("font_color", Color(0.72, 0.78, 0.9))
+	_pad_head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pad_view.add_child(_pad_head)
+	_pad_slots = Label.new()
+	_pad_slots.add_theme_font_size_override("font_size", 40)
+	_pad_slots.add_theme_color_override("font_color", Color(0.98, 0.96, 0.9))
+	_pad_slots.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pad_view.add_child(_pad_slots)
+	var grid: GridContainer = GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	_pad_view.add_child(grid)
+	for d in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "<"]:
+		var k: Button = _pill(d, func() -> void: _pad_press(d))
+		k.custom_minimum_size = Vector2(0, 52)
+		k.add_theme_font_size_override("font_size", 22)
+		k.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.add_child(k)
+	_pad_slots.text = "_ _ _ _"
 
 	Net.status.connect(_on_status)
 	Net.failed.connect(_on_failed)
@@ -87,6 +128,7 @@ func open(mode_id: String, mode_label: String) -> void:
 	var vp: Vector2 = get_viewport_rect().size
 	_col.custom_minimum_size = Vector2(clampf(vp.x * 0.92, 340.0, 500.0), 0)
 	_status.text = "Tap a room to drop in, or create one."
+	_show_main()
 	_clear_rooms()
 	visible = true
 	Net.reset()
@@ -158,8 +200,9 @@ func _on_rooms(rooms: Array) -> void:
 		var code: String = str(r.get("code", ""))
 		var mode: String = str(r.get("mode", "")).to_upper()
 		var count: int = int(r.get("count", 2))
+		var locked: bool = bool(r.get("locked", false))
 		var b: Button = Button.new()
-		b.text = "%s  ·  %d/4  ·  TAP TO JOIN" % [mode if mode != "" else "ROOM", count]
+		b.text = "%s  ·  %d/4  ·  %s" % [mode if mode != "" else "ROOM", count, "CODE NEEDED" if locked else "TAP TO JOIN"]
 		b.custom_minimum_size = Vector2(0, 54)
 		b.add_theme_font_size_override("font_size", 20)
 		b.add_theme_color_override("font_color", Color(0.88, 0.92, 0.99))
@@ -167,7 +210,7 @@ func _on_rooms(rooms: Array) -> void:
 		b.add_theme_stylebox_override("hover", _box(Color(0.20, 0.22, 0.28, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
 		b.add_theme_stylebox_override("pressed", _box(Color(0.95, 0.55, 0.24, 0.95), Color(1, 1, 1, 0.95)))
 		b.add_theme_stylebox_override("focus", _box(Color(0.10, 0.13, 0.18, 1.0), Color(0.85, 0.62, 0.28, 0.75)))
-		b.pressed.connect(func() -> void: _start_join(code))
+		b.pressed.connect(func() -> void: _on_room_tap(code, locked))
 		_rooms_box.add_child(b)
 	if rooms.is_empty():
 		var hint: Label = Label.new()
@@ -184,14 +227,69 @@ func _on_host() -> void:
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] create pressed mode=%s" % _mode_id)
 	Net.scan_rooms(false)
-	_status.text = "OPENING ROOM..."
-	Net.start_host(_mode_id)
+	var pw: String = ""
+	if _lock_on:
+		for i in 4:
+			pw += str(randi() % 10)
+		_status.text = "ROOM CODE  %s   ·   TELL YOUR FRIENDS" % pw
+	else:
+		_status.text = "OPENING ROOM..."
+	Net.start_host(_mode_id, pw)
 
 
-func _start_join(code: String) -> void:
+func _start_join(code: String, pw: String = "") -> void:
 	Net.scan_rooms(false)
 	_status.text = "JOINING..."
-	Net.start_join(code)
+	Net.start_join(code, pw)
+
+
+func _toggle_lock() -> void:
+	_lock_on = not _lock_on
+	_lock.text = "ROOM CODE  ·  ON" if _lock_on else "ROOM CODE  ·  OFF"
+	_lock.add_theme_color_override("font_color", Color(0.98, 0.76, 0.42) if _lock_on else Color(0.86, 0.90, 0.98))
+
+
+func _on_room_tap(code: String, locked: bool) -> void:
+	if not locked:
+		_start_join(code)
+		return
+	_pad_code = code
+	_pad_text = ""
+	_pad_head.text = "THIS ROOM NEEDS ITS 4-DIGIT CODE"
+	_pad_slots.text = "_ _ _ _"
+	_pad_view.visible = true
+	_rooms_box.visible = false
+	_rooms_head.visible = false
+	_buttons.visible = false
+	_lock.visible = false
+	_back.visible = false
+
+
+func _show_main() -> void:
+	_pad_view.visible = false
+	_rooms_box.visible = true
+	_rooms_head.visible = true
+	_buttons.visible = true
+	_lock.visible = true
+	_back.visible = true
+	_pad_text = ""
+
+
+func _pad_press(d: String) -> void:
+	if d == "DEL":
+		_pad_text = _pad_text.substr(0, maxi(0, _pad_text.length() - 1))
+	elif d == "<":
+		_show_main()
+		return
+	elif _pad_text.length() < 4:
+		_pad_text += d
+	var slots: String = ""
+	for i in 4:
+		slots += (_pad_text[i] if i < _pad_text.length() else "_") + (" " if i < 3 else "")
+	_pad_slots.text = slots
+	if _pad_text.length() == 4:
+		# Same feel as a phone verification code: the fourth digit submits itself.
+		_start_join(_pad_code, _pad_text)
 
 
 func _on_status(text: String) -> void:

@@ -44,10 +44,25 @@ func _process(delta: float) -> void:
 	var phys_ms: int = int(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	var calls: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	var prims: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
-	text = "FPS %d  PROC %dms  PHYS %dms  DC %d  PR %d\n%s" % [
-		int(Engine.get_frames_per_second()), proc_ms, phys_ms, calls, prims, _anim_line()
+	text = "FPS %d  PROC %dms  PHYS %dms  DC %d  PR %d\n%s%s" % [
+		int(Engine.get_frames_per_second()), proc_ms, phys_ms, calls, prims, _anim_line(), _room_line()
 	]
 	_recentre()
+
+
+func _room_line() -> String:
+	# The host has to be able to read its own room code after it has dropped into
+	# the level, otherwise a locked room is impossible to share.
+	var net: Node = get_node_or_null("/root/Net")
+	if net == null or not bool(net.get("joined_flag")):
+		return ""
+	if str(net.get("transport")) != "webrtc":
+		return ""
+	var pw: String = str(net.get("room_password"))
+	return "\nROOM %s  %d/%d%s" % [
+		str(net.get("room_code")), int(net.call("player_count")), 4,
+		"  CODE " + pw if pw != "" else ""
+	]
 
 
 func _anim_line() -> String:
