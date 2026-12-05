@@ -1,0 +1,12 @@
+[gd_resource type="StandardMaterial3D" load_steps=2 format=3]
+
+[ext_resource type="Texture2D" path="res://assets/store/the80s/mats/EAThe80_MoviePostersTexture.png" id="1"]
+
+[resource]
+resource_name = "EAThe80_MoviePostersTexture"
+albedo_texture = ExtResource("1")
+albedo_color = Color(1, 1, 1, 1)
+roughness = 0.697
+metallic = 0.134
+metallic_specular = 0.5
+texture_filter = 1

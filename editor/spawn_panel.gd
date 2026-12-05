@@ -11,6 +11,7 @@ extends CanvasLayer
 # reload instead of a hard-coded list of a handful of models.
 
 const PropCatalog: GDScript = preload("res://sandbox/prop_catalog.gd")
+const StoreCatalog: GDScript = preload("res://sandbox/store_catalog.gd")
 const THUMB_RES: int = 128
 
 # Ordered mirrors. raw.githubusercontent.com is unreachable from mainland China
@@ -103,6 +104,32 @@ func _ready() -> void:
 	_layout()
 	set_process(true)
 
+	if OS.has_environment("ADD_BOTTOM"):
+		_open = true
+		_scroll = -_max_scroll
+		_queue_thumbnails()
+	if OS.has_environment("ADD_OPEN"):
+		# Screenshot hook: show the catalog without a tap on a phone-sized view.
+		_open = true
+		_queue_thumbnails()
+	if OS.has_environment("STORE_TEST"):
+		_store_probe.call_deferred()
+
+
+func _store_probe() -> void:
+	# Screenshot hook: drop one animal and two props in front of the player so
+	# the imported packs can be judged in the real stage lighting.
+	var player: Node3D = _player()
+	var base: Vector3 = Vector3(0, 0, 4)
+	if player != null:
+		base = player.global_position + _list_forward.normalized() * 6.0
+	var offsets: Array = [Vector3(-3.2, 0, 0), Vector3(0.4, 0, 0), Vector3(3.4, 0, 1.2), Vector3(-1.4, 0, 2.6)]
+	var rows: Array = _store_rows()
+	for i in range(mini(4, rows.size())):
+		var card: Dictionary = rows[i]
+		var ground: Vector3 = base + (offsets[i] as Vector3)
+		_spawn_store(card, ground)
+
 
 func _active() -> bool:
 	# Only the free-building sandbox owns the catalog; the demo level keeps its
@@ -154,6 +181,10 @@ func _layout() -> void:
 	y = _pack_rows(local_items, y, "SANDBOX PROPS")
 	y = _pack_header("ONLINE MODELS", y, true)
 	y = _pack_rows(_web_items, y, "")
+	var store_rows: Array = _store_rows()
+	if not store_rows.is_empty():
+		y = _pack_header("ASSET STORE", y, false)
+		y = _pack_rows(store_rows, y, "")
 
 	_content_h = y
 	_max_scroll = maxf(0.0, _content_h - _panel_rect.size.y)
@@ -193,6 +224,8 @@ func _pack_rows(items: Array, y: float, _title: String) -> float:
 			"label": str(item["label"]),
 			"web": bool(item.get("web", false)),
 			"path": str(item.get("path", "")),
+			"res": str(item.get("res", "")),
+			"anim": str(item.get("anim", "")),
 			"header": false,
 			"offset": Vector2(_gap + col * (_thumb_size + _gap), row_y),
 			"size": Vector2(_thumb_size, _card_h),
@@ -239,9 +272,29 @@ func _build_thumbnails_step() -> void:
 		if texture != null:
 			_thumbs[key] = texture
 		return
+	if key.begins_with("store:"):
+		_render_store_thumb(key)
+		return
 	var local_texture: Texture2D = _render_thumbnail(str(key))
 	if local_texture != null:
 		_thumbs[key] = local_texture
+
+
+func _render_store_thumb(key: String) -> void:
+	var card: Dictionary = {}
+	for c in _cards:
+		if str(c.get("key", "")) == key:
+			card = c
+			break
+	if card.is_empty():
+		return
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	if node == null:
+		return
+	var bounds: Dictionary = _node_bounds(node)
+	var texture: Texture2D = _render_thumbnail_node(node, bounds["center"], float(bounds["radius"]), Vector3(0.75, 0.35, 1.0))
+	if texture != null:
+		_thumbs[key] = texture
 
 
 func _render_thumbnail(kind: String) -> Texture2D:
@@ -511,6 +564,16 @@ func _begin_drag_out(pos: Vector2) -> void:
 		return
 	var ground: Vector3 = _ground_xz(pos)
 	var at: Vector3 = ground if ground != Vector3.INF else _drop_point()
+	if str(card.get("res", "")) != "":
+		var stored: Node3D = _spawn_store(card, at)
+		if stored == null:
+			return
+		_place_prop = stored
+		_place_card = card
+		_place_inside = false
+		_place_touch = _press_touch
+		_press_touch = -1
+		return
 	if bool(card.get("web", false)):
 		var wkey: String = str(card["key"])
 		var wlabel: String = str(card["label"])
@@ -629,6 +692,9 @@ func _tap_card(pos: Vector2) -> void:
 			if bool(card.get("tappable", false)):
 				_load_index()
 			return
+		if str(card.get("res", "")) != "":
+			_spawn_store(card, _drop_point())
+			return
 		if bool(card.get("web", false)):
 			# Online models: a tap only downloads. The model enters the world when
 			# it is READY and you tap it again, so a download never drops something
@@ -690,6 +756,36 @@ func _select_new(prop: Node3D) -> void:
 	# with the arrows, or grabbed directly in the world.
 	_place_prop = null
 	_place_touch = -1
+
+
+func _store_rows() -> Array:
+	# Store packs ship as res:// resources, so there is no download step: the
+	# card is ready the moment the panel draws.
+	var rows: Array = []
+	var i: int = 0
+	for entry in StoreCatalog.items():
+		rows.append({
+			"key": "store:%d" % i,
+			"label": str(entry["label"]),
+			"res": str(entry["res"]),
+			"anim": str(entry["anim"]),
+			"mat": str(entry.get("mat", "")),
+			"web": false,
+		})
+		i += 1
+	return rows
+
+
+func _spawn_store(card: Dictionary, at: Vector3) -> Node3D:
+	var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
+	if stage == null or not stage.has_method(&"spawn_custom_model"):
+		return null
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	if node == null:
+		return null
+	var spawned: Node3D = stage.spawn_custom_model(node, str(card["label"]), Vector3(at.x, 0.0, at.z)) as Node3D
+	_select_new(spawned)
+	return spawned
 
 
 func _spawn(kind: String) -> void:
