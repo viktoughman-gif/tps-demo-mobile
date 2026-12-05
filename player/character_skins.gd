@@ -150,8 +150,12 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	if animal == null:
 		return
 	var ap: AnimationPlayer = Catalog.find_player(animal)
-	if ap != null:
-		_make_loops(ap)
+	if ap == null or ap.get_animation_list().size() == 0:
+		# A body with no clips would stand there as a statue, which reads as
+		# "the animation is broken" from the outside. Leave the robot up.
+		animal.queue_free()
+		return
+	_make_loops(ap)
 	var box: AABB = _aabb(animal)
 	var height: float = maxf(box.size.y, 0.001)
 	var holder: Node3D = Node3D.new()

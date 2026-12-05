@@ -190,11 +190,11 @@ func _ready() -> void:
 	if get_tree() != null and get_tree().get_first_node_in_group(&"perf_overlay") == null:
 		var overlay: Control = preload("res://ui/perf_overlay.gd").new()
 		overlay.add_to_group(&"perf_overlay")
-		overlay.position = Vector2(212.0, 28.0)
 		var layer: CanvasLayer = CanvasLayer.new()
 		layer.layer = 40
-		get_tree().root.add_child(layer)
-		layer.add_child(overlay)
+		# The tree is still assembling us here, so both adds have to wait a frame.
+		get_tree().root.add_child.call_deferred(layer)
+		layer.add_child.call_deferred(overlay)
 
 	# Body is a separate concern from the controller: the skin registry can swap
 	# the whole humanoid without touching movement, the rig or the animation tree.

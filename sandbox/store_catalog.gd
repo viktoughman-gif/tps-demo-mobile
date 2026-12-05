@@ -120,9 +120,16 @@ static func build(path: String, anim: String, mat_path: String = "", tint: Color
 		return null
 	_apply_material(node, _material(mat_path, tint))
 	if anim != "":
+		# play() only works once the body is in the tree, and a card is built
+		# long before it is dropped, so the clip is armed for tree_entered
+		# instead. Dragging an animal out used to leave a frozen statue for
+		# exactly this reason.
 		var ap: AnimationPlayer = find_player(node)
 		if ap != null and ap.has_animation(anim):
-			ap.play(anim)
+			var clip_anim: Animation = ap.get_animation(anim)
+			if clip_anim != null and clip_anim.loop_mode == Animation.LOOP_NONE:
+				clip_anim.loop_mode = Animation.LOOP_LINEAR
+			node.tree_entered.connect(func() -> void: ap.play(anim), CONNECT_ONE_SHOT)
 	return node
 
 

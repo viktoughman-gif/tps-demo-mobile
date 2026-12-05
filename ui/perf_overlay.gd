@@ -1,9 +1,14 @@
 extends Label
 
-# Frame budget readout shared by every scene. The four numbers separate the two
-# very different kinds of "it got slow": PROC means our own code is burning the
-# frame, PHYS means the solver is, and DC climbing with a steady PROC means the
-# phone is being asked to draw too much.
+# Frame budget readout shared by every scene. PROC means our own code is burning
+# the frame, PHYS means the solver is, and DC climbing with a steady PROC means
+# the phone is being asked to draw too much.
+#
+# It used to sit at the top left, on top of the MENU / ADD / SKIN pills, so it is
+# anchored top-centre now: the middle of the pill row is empty in every scene.
+# The second line reports what the character is actually doing, because "the
+# animal does not move" and "the animal has no clip to move" look identical from
+# a distance and need very different fixes.
 
 var _t: float = 0.0
 var _show_dc: bool = true
@@ -15,7 +20,16 @@ func _ready() -> void:
 	add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.88))
 	add_theme_constant_override("outline_size", 5)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	text = ""
+	resized.connect(_recentre)
+	get_viewport().size_changed.connect(_recentre)
+	call_deferred("_recentre")
+
+
+func _recentre() -> void:
+	var vw: float = get_viewport_rect().size.x
+	position = Vector2((vw - size.x) * 0.5, 22.0)
 
 
 func _process(delta: float) -> void:
@@ -27,6 +41,42 @@ func _process(delta: float) -> void:
 	var phys_ms: int = int(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	var calls: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	var prims: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
-	text = "FPS %d  PROC %dms  PHYS %dms  DC %d  PR %d" % [
-		int(Engine.get_frames_per_second()), proc_ms, phys_ms, calls, prims
+	text = "FPS %d  PROC %dms  PHYS %dms  DC %d  PR %d\n%s" % [
+		int(Engine.get_frames_per_second()), proc_ms, phys_ms, calls, prims, _anim_line()
+	]
+	_recentre()
+
+
+func _anim_line() -> String:
+	# One short line, readable in a phone screenshot: which body, which clip, and
+	# whether that clip is actually advancing.
+	var sync: Node = null
+	if get_tree() != null:
+		sync = get_tree().get_first_node_in_group(&"player_input_sync")
+	var body: Node = sync.get_parent() if sync != null else null
+	if body == null:
+		return "SKIN -"
+	var holder: Node = body.get_node_or_null("PetModel")
+	if holder == null:
+		return "SKIN robot"
+	var ap: AnimationPlayer = null
+	var skel: Skeleton3D = null
+	var stack: Array = [holder]
+	while stack.size() > 0:
+		var n: Node = stack.pop_back()
+		if n is AnimationPlayer and ap == null:
+			ap = n
+		if n is Skeleton3D and skel == null:
+			skel = n
+		for c in n.get_children():
+			stack.append(c)
+	if ap == null:
+		return "SKIN pet  NO ANIM PLAYER"
+	var legs: String = "-"
+	if skel != null and skel.get_bone_count() > 1:
+		var v: Vector3 = skel.get_bone_global_pose(1).origin
+		legs = "%.3f" % (absf(v.x))
+	return "SKIN pet  clip=%s  t=%.2f  play=%d  clips=%d  leg=%s" % [
+		ap.current_animation, ap.current_animation_position, 1 if ap.is_playing() else 0,
+		ap.get_animation_list().size(), legs
 	]
