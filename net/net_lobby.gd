@@ -2,9 +2,10 @@ extends Control
 
 # Two-player lobby: the only place a WebRTC room code is built or pasted.
 #
-# Deliberately a wizard instead of a signalling server: browsers cannot accept
-# inbound UDP, so the offer/answer pair has to travel through whatever chat app
-# the two players already share. Three taps on each side, no account, no relay.
+# Browsers cannot accept inbound UDP, so the offer/answer pair has to travel
+# through whatever chat app the two players already share. The codes are gzipped
+# SDP (a few hundred characters instead of a screenful), and the panel walks the
+# two steps in plain words rather than dumping six controls at once.
 
 signal closed
 
@@ -12,13 +13,16 @@ var _panel: PanelContainer = null
 var _col: VBoxContainer = null
 var _title: Label = null
 var _status: Label = null
-var _out: TextEdit = null
-var _in: TextEdit = null
-var _out_row: HBoxContainer = null
-var _in_row: HBoxContainer = null
-var _btn_connect: Button = null
-var _btn_answer: Button = null
-var _btn_copy: Button = null
+var _pick: HBoxContainer = null
+var _host_row: VBoxContainer = null
+var _join_row: VBoxContainer = null
+var _host_out: TextEdit = null
+var _host_in: TextEdit = null
+var _client_in: TextEdit = null
+var _client_out: TextEdit = null
+var _host_copy: Button = null
+var _client_copy: Button = null
+var _host_connect: Button = null
 var _step: String = ""
 var _mode_id: String = ""
 var _mode_label: String = ""
@@ -27,7 +31,7 @@ var _mode_label: String = ""
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg: ColorRect = ColorRect.new()
-	bg.color = Color(0.02, 0.03, 0.05, 0.94)
+	bg.color = Color(0.02, 0.03, 0.05, 0.95)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 
@@ -36,129 +40,136 @@ func _ready() -> void:
 	add_child(center)
 
 	_panel = PanelContainer.new()
-	_panel.add_theme_stylebox_override("panel", _style())
+	_panel.add_theme_stylebox_override("panel", _card())
 	center.add_child(_panel)
 
-	var col: VBoxContainer = VBoxContainer.new()
-	_col = col
-	col.add_theme_constant_override("separation", 14)
-	_panel.add_child(col)
+	_col = VBoxContainer.new()
+	_col.add_theme_constant_override("separation", 12)
+	_panel.add_child(_col)
 
 	_title = Label.new()
-	_title.add_theme_font_size_override("font_size", 40)
+	_title.add_theme_font_size_override("font_size", 36)
 	_title.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98))
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	col.add_child(_title)
+	_col.add_child(_title)
 
 	_status = Label.new()
-	_status.add_theme_font_size_override("font_size", 24)
-	_status.add_theme_color_override("font_color", Color(0.62, 0.68, 0.8))
+	_status.add_theme_font_size_override("font_size", 22)
+	_status.add_theme_color_override("font_color", Color(0.60, 0.67, 0.80))
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	col.add_child(_status)
+	_col.add_child(_status)
 
-	var pick: HBoxContainer = HBoxContainer.new()
-	pick.add_theme_constant_override("separation", 12)
-	col.add_child(pick)
-	pick.add_child(_pill("HOST A ROOM", _on_host))
-	pick.add_child(_pill("JOIN A ROOM", _on_join))
-	pick.name = "Pick"
+	_pick = HBoxContainer.new()
+	_pick.add_theme_constant_override("separation", 10)
+	_col.add_child(_pick)
+	_pick.add_child(_pill("开一个房间", _on_host))
+	_pick.add_child(_pill("加入朋友的房间", _on_join))
 
-	_out = _code_box(true)
-	_out_row = HBoxContainer.new()
-	_out_row.add_theme_constant_override("separation", 10)
-	_out.custom_minimum_size = Vector2(620, 120)
-	_out_row.add_child(_out)
-	_btn_copy = _pill("COPY", _on_copy)
-	_btn_copy.custom_minimum_size = Vector2(130, 76)
-	_out_row.add_child(_btn_copy)
-	col.add_child(_out_row)
-	_out_row.visible = false
+	# ---- host side: hand out a code, then take the answer back
+	_host_row = VBoxContainer.new()
+	_host_row.add_theme_constant_override("separation", 8)
+	_col.add_child(_host_row)
+	_host_row.add_child(_head("① 把这串码发给朋友"))
+	var ho: HBoxContainer = HBoxContainer.new()
+	ho.add_theme_constant_override("separation", 8)
+	_host_row.add_child(ho)
+	_host_out = _code_box(true)
+	ho.add_child(_host_out)
+	_host_copy = _small("复制", func() -> void: _copy(_host_out, "码已复制，发给朋友就行。"))
+	ho.add_child(_host_copy)
+	_host_row.add_child(_head("② 朋友回传的码，粘贴到这里"))
+	var hi: HBoxContainer = HBoxContainer.new()
+	hi.add_theme_constant_override("separation", 8)
+	_host_row.add_child(hi)
+	_host_in = _code_box(false)
+	hi.add_child(_host_in)
+	hi.add_child(_small("粘贴", func() -> void: _paste(_host_in)))
+	_host_connect = _pill("连接", _on_connect)
+	_host_row.add_child(_host_connect)
 
-	_in = _code_box(false)
-	_in.custom_minimum_size = Vector2(620, 120)
-	_in_row = HBoxContainer.new()
-	_in_row.add_theme_constant_override("separation", 10)
-	_in_row.add_child(_in)
-	var paste_btn: Button = _pill("PASTE", _on_paste)
-	paste_btn.custom_minimum_size = Vector2(130, 76)
-	_in_row.add_child(paste_btn)
-	col.add_child(_in_row)
-	_in_row.visible = false
+	# ---- client side: paste the host code, send the answer back
+	_join_row = VBoxContainer.new()
+	_join_row.add_theme_constant_override("separation", 8)
+	_col.add_child(_join_row)
+	_join_row.add_child(_head("① 粘贴房主发来的码"))
+	var ji: HBoxContainer = HBoxContainer.new()
+	ji.add_theme_constant_override("separation", 8)
+	_join_row.add_child(ji)
+	_client_in = _code_box(false)
+	ji.add_child(_client_in)
+	ji.add_child(_small("粘贴", func() -> void: _paste(_client_in)))
+	var build_btn: Button = _pill("生成回码", _on_build_answer)
+	_join_row.add_child(build_btn)
+	_join_row.add_child(_head("② 生成的这串回码，发回给房主"))
+	var jo: HBoxContainer = HBoxContainer.new()
+	jo.add_theme_constant_override("separation", 8)
+	_join_row.add_child(jo)
+	_client_out = _code_box(true)
+	jo.add_child(_client_out)
+	_client_copy = _small("复制", func() -> void: _copy(_client_out, "回码已复制，发给房主就行。"))
+	jo.add_child(_client_copy)
 
-	var actions: HBoxContainer = HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 12)
-	col.add_child(actions)
-	_btn_answer = _pill("BUILD ANSWER", _on_build_answer)
-	_btn_answer.visible = false
-	actions.add_child(_btn_answer)
-	_btn_connect = _pill("CONNECT", _on_connect)
-	_btn_connect.visible = false
-	actions.add_child(_btn_connect)
-	var back: Button = _pill("BACK", _on_back)
-	actions.add_child(back)
+	_col.add_child(_pill("返回", _on_back))
 
 	Net.status.connect(_on_status)
 	Net.code_ready.connect(_on_code)
 	Net.failed.connect(_on_failed)
+	visible = false
 
-	set_process(false)
+
+func _head(text: String) -> Label:
+	var l: Label = Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 22)
+	l.add_theme_color_override("font_color", Color(0.88, 0.90, 0.96))
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return l
 
 
 func open(mode_id: String, mode_label: String) -> void:
-	# Portrait phones are the target: the card keeps a readable column instead
-	# of a fixed desktop width.
-	var w: float = clampf(get_viewport_rect().size.x * 0.9, 320.0, 760.0)
-	_col.custom_minimum_size = Vector2(w, 0)
-	_out.custom_minimum_size = Vector2(w - 150.0, 150)
-	_in.custom_minimum_size = Vector2(w - 150.0, 150)
 	_mode_id = mode_id
 	_mode_label = mode_label
-	_title.text = "2P  ·  " + mode_label
-	_status.text = "Same WiFi or different networks, both work."
+	_title.text = "双人房间  ·  " + mode_label
+	# Portrait phones are the target: one readable column, boxes sized to screen.
+	var w: float = clampf(get_viewport_rect().size.x * 0.92, 320.0, 700.0)
+	_col.custom_minimum_size = Vector2(w, 0)
+	var box_w: float = w - 104.0
+	for box in [_host_out, _host_in, _client_in, _client_out]:
+		box.custom_minimum_size = Vector2(box_w, 104)
 	_step = "pick"
-	_show_rows(false, false)
+	_status.text = "同一局域网或不同网络都行，不需要服务器。"
+	_show()
 	visible = true
-	set_process(true)
 	Net.reset()
+
+
+func _show() -> void:
+	_pick.visible = _step == "pick"
+	_host_row.visible = _step.begins_with("host")
+	_join_row.visible = _step.begins_with("client")
+	_host_connect.visible = _step == "host_answer"
+	_host_copy.disabled = _host_out.text == ""
+	_client_copy.disabled = _client_out.text == ""
 
 
 func _on_back() -> void:
 	Net.reset()
 	visible = false
-	close_emit()
-
-
-func close_emit() -> void:
 	closed.emit()
 
 
-func _style() -> StyleBoxFlat:
+func _card() -> StyleBoxFlat:
 	var s: StyleBoxFlat = StyleBoxFlat.new()
-	s.bg_color = Color(0.07, 0.09, 0.13, 0.98)
+	s.bg_color = Color(0.07, 0.09, 0.13, 0.99)
 	s.border_color = Color(0.30, 0.35, 0.45, 0.9)
 	s.set_border_width_all(2)
 	s.set_corner_radius_all(18)
-	s.content_margin_left = 28
-	s.content_margin_right = 28
-	s.content_margin_top = 24
-	s.content_margin_bottom = 24
+	s.content_margin_left = 24
+	s.content_margin_right = 24
+	s.content_margin_top = 22
+	s.content_margin_bottom = 22
 	return s
-
-
-func _pill(text: String, cb: Callable) -> Button:
-	var b: Button = Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(0, 84)
-	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	b.add_theme_font_size_override("font_size", 28)
-	b.add_theme_color_override("font_color", Color(0.86, 0.90, 0.98))
-	b.add_theme_stylebox_override("normal", _box(Color(0.12, 0.14, 0.20, 1.0), Color(0.32, 0.37, 0.48, 0.95)))
-	b.add_theme_stylebox_override("hover", _box(Color(0.17, 0.20, 0.27, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
-	b.add_theme_stylebox_override("pressed", _box(Color(0.95, 0.55, 0.24, 0.95), Color(1, 1, 1, 0.95)))
-	b.add_theme_stylebox_override("focus", _box(Color(0.17, 0.20, 0.27, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
-	b.pressed.connect(cb)
-	return b
 
 
 func _box(bg: Color, border: Color) -> StyleBoxFlat:
@@ -174,66 +185,90 @@ func _box(bg: Color, border: Color) -> StyleBoxFlat:
 	return s
 
 
+func _pill(text: String, cb: Callable) -> Button:
+	var b: Button = Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 80)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.add_theme_font_size_override("font_size", 28)
+	b.add_theme_color_override("font_color", Color(0.86, 0.90, 0.98))
+	b.add_theme_stylebox_override("normal", _box(Color(0.12, 0.14, 0.20, 1.0), Color(0.32, 0.37, 0.48, 0.95)))
+	b.add_theme_stylebox_override("hover", _box(Color(0.17, 0.20, 0.27, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
+	b.add_theme_stylebox_override("pressed", _box(Color(0.95, 0.55, 0.24, 0.95), Color(1, 1, 1, 0.95)))
+	b.add_theme_stylebox_override("focus", _box(Color(0.17, 0.20, 0.27, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
+	b.pressed.connect(cb)
+	return b
+
+
+func _small(text: String, cb: Callable) -> Button:
+	var b: Button = _pill(text, cb)
+	b.custom_minimum_size = Vector2(84, 104)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_END
+	b.add_theme_font_size_override("font_size", 24)
+	return b
+
+
 func _code_box(read_only: bool) -> TextEdit:
 	var t: TextEdit = TextEdit.new()
 	t.editable = not read_only
-	t.add_theme_font_size_override("font_size", 19)
+	t.add_theme_font_size_override("font_size", 16)
 	t.add_theme_color_override("font_color", Color(0.80, 0.86, 0.96))
-	t.add_theme_stylebox_override("normal", _box(Color(0.05, 0.06, 0.09, 1.0), Color(0.26, 0.30, 0.40, 0.9)))
+	var boxed: StyleBoxFlat = _box(Color(0.05, 0.06, 0.09, 1.0), Color(0.26, 0.30, 0.40, 0.9))
+	t.add_theme_stylebox_override("normal", boxed)
+	# A read-only TextEdit falls back to the "read_only" style, which is
+	# transparent by default - that is why the answer box looked empty.
+	t.add_theme_stylebox_override("read_only", boxed)
+	t.add_theme_stylebox_override("focus", boxed)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	t.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	t.placeholder_text = "PASTE THE CODE HERE" if not read_only else ""
+	t.placeholder_text = "在这里粘贴" if not read_only else ""
 	return t
-
-
-func _show_rows(with_output: bool, with_input: bool) -> void:
-	_out_row.visible = with_output
-	_btn_copy.visible = with_output
-	_in_row.visible = with_input
-	_btn_answer.visible = _step == "client_start"
-	_btn_connect.visible = _step == "host_answer"
 
 
 func _on_host() -> void:
 	_step = "host_code"
-	_show_rows(true, false)
-	_status.text = "Building the room code, one second..."
+	_show()
+	_status.text = "正在生成房间码，一秒..."
 	Net.start_host(_mode_id)
 
 
 func _on_join() -> void:
 	_step = "client_start"
-	_show_rows(false, true)
-	_status.text = "Paste the host's room code, then build your answer."
+	_show()
+	_status.text = "把房主的码粘进来，点①旁边的粘贴，再点生成。"
 	Net.start_join()
 
 
 func _on_build_answer() -> void:
-	if _step != "client_start":
+	if _step != "client_start" or _client_in.text.strip_edges() == "":
+		_status.text = "先把房主的码粘到上面的框里。"
 		return
-	Net.submit_offer(_in.text)
 	_step = "client_answer"
-	_out.text = ""
-	_show_rows(true, false)
-	_status.text = "Working out the answer code..."
+	_show()
+	_status.text = "正在生成回码..."
+	Net.submit_offer(_client_in.text)
 
 
 func _on_connect() -> void:
 	if _step != "host_answer":
 		return
-	Net.submit_answer(_in.text)
-	_status.text = "Connecting..."
+	Net.submit_answer(_host_in.text)
+	_status.text = "正在连接..."
 
 
 func _on_code(code: String) -> void:
-	_out.text = code
 	if _step == "host_code":
+		_host_out.text = code
 		_step = "host_answer"
-		_show_rows(true, true)
-		_status.text = "Send this code to your friend, then paste their ANSWER below."
-		_btn_connect.visible = true
+		_show()
+		_status.text = "把上面的码发给朋友，再把朋友回传的码粘到下面。"
+		DisplayServer.clipboard_set(code)
 	else:
-		_show_rows(true, false)
-		_status.text = "Send this ANSWER back to the host and keep this window open."
+		_client_out.text = code
+		_show()
+		_status.text = "回码已复制，直接发给房主就行。"
+		DisplayServer.clipboard_set(code)
 
 
 func _on_status(text: String) -> void:
@@ -245,11 +280,11 @@ func _on_failed(reason: String) -> void:
 	_status.text = reason
 
 
-func _on_copy() -> void:
-	DisplayServer.clipboard_set(_out.text)
-	_status.text = "Copied. Paste it in your chat app."
+func _copy(box: TextEdit, note: String) -> void:
+	DisplayServer.clipboard_set(box.text)
+	_status.text = note
 
 
-func _on_paste() -> void:
-	_in.text = DisplayServer.clipboard_get().strip_edges()
-	_status.text = "Pasted from clipboard."
+func _paste(box: TextEdit) -> void:
+	box.text = DisplayServer.clipboard_get().strip_edges()
+	_status.text = "已从剪贴板粘贴。"

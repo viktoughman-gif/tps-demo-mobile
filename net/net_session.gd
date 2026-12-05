@@ -264,14 +264,24 @@ func submit_answer(code: String) -> void:
 
 
 func _pack_code(kind: String, sdp: String) -> String:
+	# SDP is extremely repetitive, so gzip turns a 4-6 KB blob into a few
+	# hundred bytes before base64: one line of text, not a wall of it.
 	var blob: Dictionary = {"t": kind, "s": sdp, "c": _cands}
 	var raw: String = JSON.stringify(blob)
-	return Marshalls.utf8_to_base64(raw)
+	var packed: PackedByteArray = raw.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
+	return Marshalls.raw_to_base64(packed)
 
 
 func _unpack_code(code: String) -> Dictionary:
 	var cleaned: String = code.strip_edges().replace("\n", "").replace("\r", "").replace(" ", "")
-	var raw: String = Marshalls.base64_to_utf8(cleaned)
+	var bytes: PackedByteArray = Marshalls.base64_to_raw(cleaned)
+	var raw: String = ""
+	if not bytes.is_empty():
+		raw = bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()
+	if raw.is_empty():
+		# Older plain-base64 codes still decode, so a room opened before this
+		# build can be joined by a player who just updated.
+		raw = Marshalls.base64_to_utf8(cleaned)
 	var parsed: Variant = JSON.parse_string(raw)
 	if parsed is Dictionary:
 		return parsed

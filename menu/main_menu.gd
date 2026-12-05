@@ -74,7 +74,18 @@ func _ready() -> void:
 	_content.add_child(_mode_row("SANDBOX", "Empty stage, tap props to move / rotate / scale", "sandbox", _on_sandbox))
 	_content.add_child(_mode_row("ROLL RUN", "Ramp derby: pick an object, let it roll, beat the robots", "roll", _on_roll))
 	_content.add_child(_mode_row("ROBOT CHAT", "Talk to the robot: hold to speak or type", "chat", _on_chat))
-	_content.add_child(_make_button("EXIT", "Close the build", _on_exit))
+	# EXIT sits in the same column as the mode buttons instead of stretching
+	# across the whole row width.
+	var exit_row: HBoxContainer = HBoxContainer.new()
+	exit_row.add_theme_constant_override("separation", 12)
+	var exit_btn: Button = _make_button("EXIT", "Close the build", _on_exit)
+	exit_btn.custom_minimum_size = Vector2(430, 96)
+	exit_btn.add_theme_font_size_override("font_size", 32)
+	exit_row.add_child(exit_btn)
+	var exit_pad: Control = Control.new()
+	exit_pad.custom_minimum_size = Vector2(150, 0)
+	exit_row.add_child(exit_pad)
+	_content.add_child(exit_row)
 
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
