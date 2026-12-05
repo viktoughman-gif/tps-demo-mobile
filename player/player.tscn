@@ -16,41 +16,14 @@
 [ext_resource type="PackedScene" uid="uid://jphgr3qep5" path="res://player/bullet/bullet.tscn" id="14_bx31p"]
 
 [sub_resource type="SceneReplicationConfig" id="SceneReplicationConfig_o4rt5"]
-properties/0/path = NodePath(".:transform")
-properties/0/spawn = true
-properties/0/replication_mode = 1
-properties/1/path = NodePath(".:player_id")
-properties/1/spawn = true
-properties/1/replication_mode = 0
-properties/2/path = NodePath("PlayerModel:transform")
-properties/2/spawn = true
-properties/2/replication_mode = 1
-properties/3/path = NodePath(".:motion")
-properties/3/spawn = true
-properties/3/replication_mode = 1
-properties/4/path = NodePath(".:current_animation")
-properties/4/spawn = true
-properties/4/replication_mode = 1
+properties/0/path = NodePath(".:none")
+properties/0/spawn = false
+properties/0/replication_mode = 0
 
 [sub_resource type="SceneReplicationConfig" id="SceneReplicationConfig_8yuxf"]
-properties/0/path = NodePath("CameraBase:rotation")
-properties/0/spawn = true
-properties/0/replication_mode = 1
-properties/1/path = NodePath("CameraBase/CameraRot:rotation")
-properties/1/spawn = true
-properties/1/replication_mode = 1
-properties/2/path = NodePath("InputSynchronizer:shoot_target")
-properties/2/spawn = true
-properties/2/replication_mode = 1
-properties/3/path = NodePath("InputSynchronizer:motion")
-properties/3/spawn = true
-properties/3/replication_mode = 1
-properties/4/path = NodePath("InputSynchronizer:shooting")
-properties/4/spawn = true
-properties/4/replication_mode = 1
-properties/5/path = NodePath("InputSynchronizer:aiming")
-properties/5/spawn = true
-properties/5/replication_mode = 1
+properties/0/path = NodePath(".:none")
+properties/0/spawn = false
+properties/0/replication_mode = 0
 
 [sub_resource type="SphereMesh" id="2"]
 radius = 0.003

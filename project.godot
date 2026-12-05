@@ -30,6 +30,7 @@ StorePack="*res://assets/store_host.gd"
 TouchControls="*res://touch/touch_controls.gd"
 EditorTools="*res://editor/editor_tools.gd"
 SpawnPanel="*res://editor/spawn_panel.gd"
+Net="*res://net/net_session.gd"
 
 [display]
 

@@ -199,6 +199,7 @@ var _request: HTTPRequest
 
 
 func _ready() -> void:
+	Net.register_stage(self)
 	add_to_group(&"chat_scene")
 	_build_world()
 	_build_ui()

@@ -19,6 +19,7 @@ func _ready() -> void:
 	_build_floor()
 	_build_lights()
 	spawn_player()
+	Net.register_stage(self)
 	build_props()
 	_build_shooting_zone()
 	_build_cannon_zone()
@@ -137,10 +138,13 @@ func _build_cannon_zone() -> void:
 
 func spawn_player() -> void:
 	var player: CharacterBody3D = PlayerScene.instantiate()
-	player.name = "1"
-	player.player_id = 1
+	player.name = "player"
+	player.player_id = Net.local_id
 	player.transform = Transform3D(Basis.IDENTITY, Vector3(0, 2.0, 11))
+	if Net.joined_flag and Net.local_id != 1:
+		player.global_position += Vector3(2.6, 0.3, 0.0)
 	add_child(player)
+	Net.register_player(player)
 
 
 func build_props() -> void:

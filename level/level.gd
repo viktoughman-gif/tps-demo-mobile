@@ -15,6 +15,7 @@ var lightmap_gi: LightmapGI = null
 
 
 func _ready() -> void:
+	Net.register_stage(self)
 	Settings.apply_graphics_settings(get_window(), world_environment.environment, self)
 
 	if Settings.config_file.get_value("rendering", "gi_type") == Settings.GIType.SDFGI:
@@ -33,13 +34,9 @@ func _ready() -> void:
 		randomize()
 		var spawn_points = player_spawn_points.get_children()
 		spawn_points.shuffle()
-		add_player(1, spawn_points.pop_front())
-		for id in multiplayer.get_peers():
-			add_player(id, spawn_points.pop_front())
-
-		# Then spawn/despawn players as they connect/disconnect
-		multiplayer.peer_connected.connect(add_player)
-		multiplayer.peer_disconnected.connect(del_player)
+		# Only the local body is spawned here; the other player arrives as a
+		# Net puppet, so the stock "spawn every peer" loop would double it.
+		add_player(Net.local_id, spawn_points.pop_front())
 
 
 func setup_sdfgi() -> void:
@@ -119,6 +116,7 @@ func add_player(id: int, spawn_point: Marker3D = null) -> void:
 	player.player_id = id
 	player.transform = spawn_point.transform
 	spawned_nodes.add_child(player)
+	Net.register_player(player)
 
 
 func _input(input_event: InputEvent) -> void:

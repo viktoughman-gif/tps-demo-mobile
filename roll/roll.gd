@@ -101,6 +101,7 @@ func _ready() -> void:
 	if not OS.has_environment("ROLL_NOHUD"):
 		_build_hud()
 	spawn_player()
+	Net.register_stage(self)
 	_build_lift()
 	_start_round()
 
@@ -536,10 +537,11 @@ func _build_racers() -> void:
 
 func spawn_player() -> void:
 	player = PlayerScene.instantiate()
-	player.name = "1"
-	player.player_id = 1
+	player.name = "player"
+	player.player_id = Net.local_id
 	player.transform = Transform3D(Basis.IDENTITY, Vector3(0.0, TOP_Y + 0.4, -3.4))
 	add_child(player)
+	Net.register_player(player)
 	input_sync = player.get_node_or_null("InputSynchronizer")
 	if input_sync != null:
 		input_sync.roll_mode = true

@@ -19,11 +19,14 @@ const MIN_OVERLAY_TIME: float = 0.75
 var _content: VBoxContainer = null
 var _status: Label = null
 var _overlay: Control = null  # borrowed from main; survives the scene swap
+var _multi: Dictionary = {}   # mode key -> true when the 2P pill is armed
+var _lobby: Control = null
 var _pending_path: String = ""
 var _overlay_since: int = 0
 
 
 func _ready() -> void:
+	Net.joined.connect(_on_net_joined)
 	var bg: ColorRect = ColorRect.new()
 	bg.color = Color(0.043, 0.055, 0.075)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -67,10 +70,10 @@ func _ready() -> void:
 	spacer.custom_minimum_size = Vector2(0, 26)
 	_content.add_child(spacer)
 
-	_content.add_child(_make_button("DEMO LEVEL", "Shooting gallery with enemies", _on_level))
-	_content.add_child(_make_button("SANDBOX", "Empty stage, tap props to move / rotate / scale", _on_sandbox))
-	_content.add_child(_make_button("ROLL RUN", "Ramp derby: pick an object, let it roll, beat the robots", _on_roll))
-	_content.add_child(_make_button("ROBOT CHAT", "Talk to the robot: hold to speak or type", _on_chat))
+	_content.add_child(_mode_row("DEMO LEVEL", "Shooting gallery with enemies", "level", _on_level))
+	_content.add_child(_mode_row("SANDBOX", "Empty stage, tap props to move / rotate / scale", "sandbox", _on_sandbox))
+	_content.add_child(_mode_row("ROLL RUN", "Ramp derby: pick an object, let it roll, beat the robots", "roll", _on_roll))
+	_content.add_child(_mode_row("ROBOT CHAT", "Talk to the robot: hold to speak or type", "chat", _on_chat))
 	_content.add_child(_make_button("EXIT", "Close the build", _on_exit))
 
 	_status = Label.new()
@@ -88,6 +91,34 @@ func _ready() -> void:
 	note.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	note.offset_top = -84
 	note.offset_bottom = -32
+
+
+func _mode_row(text: String, hint: String, key: String, callback: Callable) -> Control:
+	# One row per mode: the big button starts the game, the pill next to it
+	# decides whether that start is a solo run or a 2P room.
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var main: Button = _make_button(text, hint, callback)
+	main.custom_minimum_size = Vector2(430, 110)
+	row.add_child(main)
+	var pill: Button = Button.new()
+	pill.text = "SOLO"
+	pill.custom_minimum_size = Vector2(150, 110)
+	pill.add_theme_font_size_override("font_size", 28)
+	pill.add_theme_stylebox_override("normal", _panel_style(Color(0.09, 0.11, 0.15, 0.92), Color(0.30, 0.34, 0.44, 0.9)))
+	pill.add_theme_stylebox_override("hover", _panel_style(Color(0.16, 0.19, 0.26, 0.96), Color(0.95, 0.55, 0.24, 0.9)))
+	pill.add_theme_stylebox_override("pressed", _panel_style(Color(0.95, 0.55, 0.24, 0.9), Color(1, 1, 1, 0.9)))
+	pill.add_theme_stylebox_override("focus", _panel_style(Color(0.16, 0.19, 0.26, 0.96), Color(0.95, 0.55, 0.24, 0.9)))
+	pill.add_theme_color_override("font_color", Color(0.72, 0.78, 0.9))
+	pill.pressed.connect(func() -> void:
+		var on: bool = not bool(_multi.get(key, false))
+		_multi[key] = on
+		pill.text = "2P" if on else "SOLO"
+		pill.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35) if on else Color(0.72, 0.78, 0.9))
+	)
+	row.add_child(pill)
+	_multi[key] = false
+	return row
 
 
 func _make_button(text: String, hint: String, callback: Callable) -> Button:
@@ -133,7 +164,27 @@ func _loading() -> Control:
 	return _overlay
 
 
+func _enter(key: String, path: String, label: String) -> void:
+	if bool(_multi.get(key, false)):
+		_open_lobby(key, label)
+		return
+	_begin_scene(path, label)
+
+
+func _open_lobby(key: String, label: String) -> void:
+	_status.text = ""
+	_set_buttons_enabled(false)
+	if _lobby == null or not is_instance_valid(_lobby):
+		_lobby = preload("res://net/net_lobby.gd").new()
+		add_child(_lobby)
+		_lobby.closed.connect(func() -> void: _set_buttons_enabled(true))
+	_lobby.open(key, label)
+
+
 func _on_level() -> void:
+	if bool(_multi.get("level", false)):
+		_open_lobby("level", "DEMO LEVEL")
+		return
 	_status.text = ""
 	if LevelHost.has_level():
 		_begin_scene(LEVEL_SCENE, "LOADING DEMO LEVEL")
@@ -172,21 +223,22 @@ func _set_buttons_enabled(on: bool) -> void:
 	for child in _content.get_children():
 		if child is Button:
 			child.disabled = not on
+		elif child is HBoxContainer:
+			for sub in child.get_children():
+				if sub is Button:
+					sub.disabled = not on
 
 
 func _on_sandbox() -> void:
-	_status.text = ""
-	_begin_scene(SANDBOX_SCENE, "LOADING SANDBOX")
+	_enter("sandbox", SANDBOX_SCENE, "SANDBOX")
 
 
 func _on_roll() -> void:
-	_status.text = ""
-	_begin_scene(ROLL_SCENE, "LOADING ROLL RUN")
+	_enter("roll", ROLL_SCENE, "ROLL RUN")
 
 
 func _on_chat() -> void:
-	_status.text = ""
-	_begin_scene(CHAT_SCENE, "LOADING ROBOT CHAT")
+	_enter("chat", CHAT_SCENE, "ROBOT CHAT")
 
 
 # Scene hand-off: the spinner is drawn first, the scene is read on a worker
@@ -239,6 +291,30 @@ func _process(_delta: float) -> void:
 	if _overlay != null:
 		_overlay.set_note("LOAD FAILED - TAP AGAIN")
 	_set_buttons_enabled(true)
+
+
+func _on_net_joined() -> void:
+	if _lobby != null and is_instance_valid(_lobby):
+		_lobby.visible = false
+	_set_buttons_enabled(true)
+	var key: String = Net.mode_id
+	var path: String = SANDBOX_SCENE
+	var label: String = "2P SANDBOX"
+	match key:
+		"level":
+			path = LEVEL_SCENE
+			label = "2P DEMO LEVEL"
+		"roll":
+			path = ROLL_SCENE
+			label = "2P ROLL RUN"
+		"chat":
+			path = CHAT_SCENE
+			label = "2P ROBOT CHAT"
+	if key == "level" and not LevelHost.has_level():
+		_status.text = "DOWNLOADING THE LEVEL PACK FOR BOTH PLAYERS..."
+		LevelHost.ensure(func() -> void: _begin_scene(path, label))
+		return
+	_begin_scene(path, label)
 
 
 func _on_exit() -> void:
