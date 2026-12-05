@@ -63,54 +63,54 @@ func _ready() -> void:
 	_pick = HBoxContainer.new()
 	_pick.add_theme_constant_override("separation", 10)
 	_col.add_child(_pick)
-	_pick.add_child(_pill("开一个房间", _on_host))
-	_pick.add_child(_pill("加入朋友的房间", _on_join))
+	_pick.add_child(_pill("HOST A ROOM", _on_host))
+	_pick.add_child(_pill("JOIN A ROOM", _on_join))
 
 	# ---- host side: hand out a code, then take the answer back
 	_host_row = VBoxContainer.new()
 	_host_row.add_theme_constant_override("separation", 8)
 	_col.add_child(_host_row)
-	_host_row.add_child(_head("① 把这串码发给朋友"))
+	_host_row.add_child(_head("1  Send this code to your friend"))
 	var ho: HBoxContainer = HBoxContainer.new()
 	ho.add_theme_constant_override("separation", 8)
 	_host_row.add_child(ho)
 	_host_out = _code_box(true)
 	ho.add_child(_host_out)
-	_host_copy = _small("复制", func() -> void: _copy(_host_out, "码已复制，发给朋友就行。"))
+	_host_copy = _small("COPY", func() -> void: _copy(_host_out, "Copied. Send it to your friend."))
 	ho.add_child(_host_copy)
-	_host_row.add_child(_head("② 朋友回传的码，粘贴到这里"))
+	_host_row.add_child(_head("2  Paste the code your friend sends back"))
 	var hi: HBoxContainer = HBoxContainer.new()
 	hi.add_theme_constant_override("separation", 8)
 	_host_row.add_child(hi)
 	_host_in = _code_box(false)
 	hi.add_child(_host_in)
-	hi.add_child(_small("粘贴", func() -> void: _paste(_host_in)))
-	_host_connect = _pill("连接", _on_connect)
+	hi.add_child(_small("PASTE", func() -> void: _paste(_host_in)))
+	_host_connect = _pill("CONNECT", _on_connect)
 	_host_row.add_child(_host_connect)
 
 	# ---- client side: paste the host code, send the answer back
 	_join_row = VBoxContainer.new()
 	_join_row.add_theme_constant_override("separation", 8)
 	_col.add_child(_join_row)
-	_join_row.add_child(_head("① 粘贴房主发来的码"))
+	_join_row.add_child(_head("1  Paste the code the host sent you"))
 	var ji: HBoxContainer = HBoxContainer.new()
 	ji.add_theme_constant_override("separation", 8)
 	_join_row.add_child(ji)
 	_client_in = _code_box(false)
 	ji.add_child(_client_in)
-	ji.add_child(_small("粘贴", func() -> void: _paste(_client_in)))
-	var build_btn: Button = _pill("生成回码", _on_build_answer)
+	ji.add_child(_small("PASTE", func() -> void: _paste(_client_in)))
+	var build_btn: Button = _pill("GEN ANSWER", _on_build_answer)
 	_join_row.add_child(build_btn)
-	_join_row.add_child(_head("② 生成的这串回码，发回给房主"))
+	_join_row.add_child(_head("2  Send this code back to the host"))
 	var jo: HBoxContainer = HBoxContainer.new()
 	jo.add_theme_constant_override("separation", 8)
 	_join_row.add_child(jo)
 	_client_out = _code_box(true)
 	jo.add_child(_client_out)
-	_client_copy = _small("复制", func() -> void: _copy(_client_out, "回码已复制，发给房主就行。"))
+	_client_copy = _small("COPY", func() -> void: _copy(_client_out, "Copied. Send it back to the host."))
 	jo.add_child(_client_copy)
 
-	_col.add_child(_pill("返回", _on_back))
+	_col.add_child(_pill("BACK", _on_back))
 
 	Net.status.connect(_on_status)
 	Net.code_ready.connect(_on_code)
@@ -130,7 +130,7 @@ func _head(text: String) -> Label:
 func open(mode_id: String, mode_label: String) -> void:
 	_mode_id = mode_id
 	_mode_label = mode_label
-	_title.text = "双人房间  ·  " + mode_label
+	_title.text = "2P ROOM  ·  " + mode_label
 	# Portrait phones are the target: one readable column, boxes sized to screen.
 	var w: float = clampf(get_viewport_rect().size.x * 0.92, 320.0, 700.0)
 	_col.custom_minimum_size = Vector2(w, 0)
@@ -138,7 +138,7 @@ func open(mode_id: String, mode_label: String) -> void:
 	for box in [_host_out, _host_in, _client_in, _client_out]:
 		box.custom_minimum_size = Vector2(box_w, 104)
 	_step = "pick"
-	_status.text = "同一局域网或不同网络都行，不需要服务器。"
+	_status.text = "Same WiFi or different networks. No server needed."
 	_show()
 	visible = true
 	Net.reset()
@@ -222,31 +222,31 @@ func _code_box(read_only: bool) -> TextEdit:
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	t.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	t.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	t.placeholder_text = "在这里粘贴" if not read_only else ""
+	t.placeholder_text = "PASTE HERE" if not read_only else ""
 	return t
 
 
 func _on_host() -> void:
 	_step = "host_code"
 	_show()
-	_status.text = "正在生成房间码，一秒..."
+	_status.text = "Building the room code, one second..."
 	Net.start_host(_mode_id)
 
 
 func _on_join() -> void:
 	_step = "client_start"
 	_show()
-	_status.text = "把房主的码粘进来，点①旁边的粘贴，再点生成。"
+	_status.text = "Paste the host code, then tap GEN ANSWER."
 	Net.start_join()
 
 
 func _on_build_answer() -> void:
 	if _step != "client_start" or _client_in.text.strip_edges() == "":
-		_status.text = "先把房主的码粘到上面的框里。"
+		_status.text = "Paste the host code into the box first."
 		return
 	_step = "client_answer"
 	_show()
-	_status.text = "正在生成回码..."
+	_status.text = "Building the answer..."
 	Net.submit_offer(_client_in.text)
 
 
@@ -254,7 +254,7 @@ func _on_connect() -> void:
 	if _step != "host_answer":
 		return
 	Net.submit_answer(_host_in.text)
-	_status.text = "正在连接..."
+	_status.text = "Connecting..."
 
 
 func _on_code(code: String) -> void:
@@ -262,12 +262,12 @@ func _on_code(code: String) -> void:
 		_host_out.text = code
 		_step = "host_answer"
 		_show()
-		_status.text = "把上面的码发给朋友，再把朋友回传的码粘到下面。"
+		_status.text = "Send the code above, then paste your friend's reply below."
 		DisplayServer.clipboard_set(code)
 	else:
 		_client_out.text = code
 		_show()
-		_status.text = "回码已复制，直接发给房主就行。"
+		_status.text = "Answer copied. Send it back to the host."
 		DisplayServer.clipboard_set(code)
 
 
@@ -287,4 +287,4 @@ func _copy(box: TextEdit, note: String) -> void:
 
 func _paste(box: TextEdit) -> void:
 	box.text = DisplayServer.clipboard_get().strip_edges()
-	_status.text = "已从剪贴板粘贴。"
+	_status.text = "Pasted from clipboard."

@@ -43,7 +43,25 @@ var config_file := ConfigFile.new()
 
 
 func _ready() -> void:
+	_install_cjk_fallback()
 	load_settings()
+
+
+static func _install_cjk_fallback() -> void:
+	# The UI font is Latin-only, so CJK text used to come out as tofu boxes.
+	# Keeping it as a fallback (instead of swapping the base font) leaves the
+	# current English look untouched and makes a later CN/EN switch render.
+	var cjk: Font = load("res://chat/cjk.ttf") as Font
+	if cjk == null:
+		return
+	var base: Font = ThemeDB.get_default_theme().default_font
+	if base == null:
+		ThemeDB.fallback_font = cjk
+		return
+	var variation: FontVariation = FontVariation.new()
+	variation.base_font = base
+	variation.fallbacks = [cjk]
+	ThemeDB.fallback_font = variation
 
 
 func _input(input_event: InputEvent) -> void:
