@@ -24,6 +24,12 @@ const ROTATION_INTERPOLATE_SPEED: float = 10.0
 const MIN_AIRBORNE_TIME: float = 0.1
 const JUMP_SPEED: float = 6.4
 const CLIMB_SPEED: float = 2.6
+# Nothing except an actual jump may push the body up faster than this while it
+# is standing on something. Without the cap a near vertical face (floor_max_angle
+# is 89 deg, so a wall counts as floor) turned a 5 m/s walk into a 5 m/s climb
+# and the robot simply flew away.
+const CLIMB_MAX_UP: float = 2.2
+const JUMP_LIFT_TIME: float = 0.28
 # Walking speed in first person, where the body is driven by the stick instead of
 # the animation's root motion.
 const FP_MOVE_SPEED: float = 4.2
@@ -32,6 +38,8 @@ var airborne_time: float = 100.0
 # Climb assist state: pushing into a face that refuses the walk gets a short
 # burst of lift, which is what makes 80-89° ramps climbable at all.
 var _climb_hold: float = 0.0
+var _climb_cooldown: float = 0.0
+var _jump_lift: float = 0.0
 
 var orientation := Transform3D()
 var root_motion := Transform3D()
@@ -284,6 +292,7 @@ func apply_input(delta: float) -> void:
 
 	if not on_air and player_input.jumping:
 		velocity.y = JUMP_SPEED
+		_jump_lift = JUMP_LIFT_TIME
 		on_air = true
 		# Increase airborne time so next frame on_air is still true
 		airborne_time = MIN_AIRBORNE_TIME
@@ -367,9 +376,14 @@ func apply_input(delta: float) -> void:
 	# controller can only make progress on near-flat ground.
 	# Blocked while still asking to walk: the surface ahead is too steep for the
 	# projected speed alone, so lift the body along it for a moment.
-	if _climb_hold > 0.0 and not player_input.roll_mode and velocity.y <= 0.2:
-		velocity.y = CLIMB_SPEED
+	_jump_lift = maxf(0.0, _jump_lift - delta)
+	_climb_cooldown = maxf(0.0, _climb_cooldown - delta)
+	if _climb_hold > 0.0:
 		_climb_hold -= delta
+		if _climb_hold <= 0.0:
+			_climb_cooldown = 0.7
+	if _climb_hold > 0.0 and not player_input.roll_mode and is_on_floor() and velocity.y <= 0.2:
+		velocity.y = minf(CLIMB_SPEED, CLIMB_MAX_UP)
 	if is_on_floor():
 		var n: Vector3 = get_floor_normal()
 		var flat_speed: float = Vector2(velocity.x, velocity.z).length()
@@ -380,7 +394,12 @@ func apply_input(delta: float) -> void:
 				along = along.normalized()
 				velocity.x = along.x * flat_speed
 				velocity.z = along.z * flat_speed
-				velocity.y = along.y * flat_speed
+				# The slope may tip the walk along its surface, never lift the
+				# body faster than a climb: an 89 deg face would otherwise turn
+				# a 5 m/s walk straight into a 5 m/s ascent.
+				velocity.y = minf(velocity.y, minf(along.y * flat_speed, CLIMB_MAX_UP))
+		if _jump_lift <= 0.0 and velocity.y > CLIMB_MAX_UP:
+			velocity.y = CLIMB_MAX_UP
 	set_velocity(velocity)
 	set_up_direction(Vector3.UP)
 	move_and_slide()
@@ -390,7 +409,7 @@ func apply_input(delta: float) -> void:
 	if not player_input.roll_mode and airborne_time < MIN_AIRBORNE_TIME:
 		var asked: float = Vector2(velocity.x, velocity.z).length()
 		var got: float = Vector2(get_real_velocity().x, get_real_velocity().z).length()
-		if asked > 0.8 and got < asked * 0.45:
+		if asked > 0.8 and got < asked * 0.45 and _climb_cooldown <= 0.0 and motion.length() > 0.25:
 			_climb_hold = 0.45
 
 	orientation.origin = Vector3() # Clear accumulated root motion displacement (was applied to speed).
