@@ -360,14 +360,8 @@ func _on_draw() -> void:
 	var font: Font = ThemeDB.fallback_font
 	var s: float = minf(size.x, size.y) / 720.0
 
-	if size.y > size.x:
-		_draw_node.draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.72))
-		var portrait_text: String = "PLEASE ROTATE TO LANDSCAPE"
-		var portrait_size: int = int(40.0 * s)
-		var portrait_width: float = font.get_string_size(portrait_text, HORIZONTAL_ALIGNMENT_LEFT, -1, portrait_size).x
-		_draw_node.draw_string(font, Vector2((size.x - portrait_width) * 0.5, size.y * 0.5), portrait_text, HORIZONTAL_ALIGNMENT_LEFT, -1, portrait_size, Color(1, 1, 1, 0.9))
-		return
-
+	# Portrait used to be a black wall with "PLEASE ROTATE TO LANDSCAPE". The
+	# controls only get cramped, not unusable, so the game now just plays.
 	# Always-on back button so the demo level is not a dead end either.
 	_draw_node.draw_rect(_menu, Color(0.06, 0.07, 0.10, 0.82))
 	_draw_node.draw_rect(_menu, Color(1, 1, 1, 0.32), false, 2.0 * s)

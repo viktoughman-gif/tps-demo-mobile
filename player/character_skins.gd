@@ -250,6 +250,14 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 	var animal: Node3D = holder.get_child(0).get_child(0) as Node3D if holder.get_child_count() > 0 else null
 	if animal == null:
 		return
+	# The body has to turn with the controller. The robot is drawn by PlayerModel,
+	# whose basis is rewritten from the player's orientation every frame, but the
+	# animal hangs off its own holder and used to keep the rotation it was born
+	# with - so it walked sideways through the level, always facing the same way.
+	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
+	if model != null:
+		var q: Quaternion = model.transform.basis.get_rotation_quaternion()
+		holder.transform.basis = Basis(q).scaled(holder.transform.basis.get_scale())
 	var ap: AnimationPlayer = Catalog.find_player(animal)
 	if ap == null:
 		return
