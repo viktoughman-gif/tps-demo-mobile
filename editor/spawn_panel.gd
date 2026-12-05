@@ -446,6 +446,15 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 						if _draw_node:
 							_draw_node.queue_redraw()
 					)
+				elif str(chip_id).begins_with("pet_") and not StorePack.has_pack():
+					_skin_pending = chip_id
+					StorePack.ensure(func(ok: bool) -> void:
+						_skin_pending = ""
+						if ok:
+							_skins.apply(body, chip_id)
+						if _draw_node:
+							_draw_node.queue_redraw()
+					)
 				else:
 					_skins.apply(body, chip_id)
 				if _draw_node:
@@ -1221,11 +1230,22 @@ func _skin_chip_label(i: int) -> String:
 		return "..."
 	if _skins.REMOTE.has(chip_id):
 		return str(_skins.REMOTE[chip_id]["label"])
+	for pet in _skins.PETS:
+		if str(pet["id"]) == chip_id:
+			return str(pet["label"])
 	return chip_id.to_upper()
 
 
 func _skin_chip_rect(i: int, s: float) -> Rect2:
-	return Rect2(Vector2(284.0 * s + float(i) * 118.0 * s, 74.0 * s), Vector2(112.0 * s, 46.0 * s))
+	# Ten bodies now (robot, six animals, three dummies), so the row is laid out
+	# across the remaining screen width instead of a fixed 118 px step that ran
+	# off the right edge.
+	var count: int = maxi(_skin_chip_count(), 1)
+	var start: float = 284.0 * s
+	var avail: float = get_viewport().get_visible_rect().size.x - start - 18.0 * s
+	var gap: float = 6.0 * s
+	var w: float = clampf((avail - gap * float(count - 1)) / float(count), 72.0 * s, 112.0 * s)
+	return Rect2(Vector2(start + float(i) * (w + gap), 74.0 * s), Vector2(w, 46.0 * s))
 
 
 func _pill(rect: Rect2, text: String, lit: bool, font: Font, s: float) -> void:

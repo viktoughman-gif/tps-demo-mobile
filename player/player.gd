@@ -199,6 +199,8 @@ func _ready() -> void:
 	# Body is a separate concern from the controller: the skin registry can swap
 	# the whole humanoid without touching movement, the rig or the animation tree.
 	Skins.apply(self)
+	if OS.has_environment("SKIN_PET"):
+		Skins.apply(self, OS.get_environment("SKIN_PET"))
 	if OS.has_environment("SKIN_REMOTE"):
 		# Debug hook used to eyeball a downloaded body without tapping through the
 		# panel: SKIN_REMOTE=cesiumman godot --path . res://sandbox/sandbox.tscn
@@ -213,6 +215,9 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# Animal bodies are not retargeted: their own clips are driven from the
+	# controller's movement state, so a walk cycle always matches the actual speed.
+	Skins.update_pet(self, Vector2(velocity.x, velocity.z).length(), is_on_floor(), velocity.y)
 	if multiplayer.is_server():
 		apply_input(delta)
 	else:

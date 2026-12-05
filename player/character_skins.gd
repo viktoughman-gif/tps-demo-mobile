@@ -23,7 +23,27 @@ const REMOTE: Dictionary = {
 
 static var current: String = SKIN_ROBOT
 static var _remote_root: Node = null
-static var available: Array = [SKIN_ROBOT, SKIN_DUMMY, SKIN_BLOCKY, SKIN_CHUNKY]
+static var available: Array = [SKIN_ROBOT, "pet_shiba", "pet_neko", "pet_tanuki", "pet_fox", "pet_deer", "pet_boar", SKIN_DUMMY, SKIN_BLOCKY, SKIN_CHUNKY]
+
+# Animal bodies. They are not retargeted onto our rig: each animal carries its own
+# 26-joint rig and its own clip set, so the controller drives the animal's own
+# AnimationPlayer by movement state instead. That is the honest version of "play
+# as the animals" - no cross-skeleton mapping, no sliding feet.
+const PETS: Array = [
+	{"id": "pet_shiba", "label": "SHIBA", "file": "kobo_shiba_inu.glb"},
+	{"id": "pet_neko", "label": "NEKO", "file": "kobo_mike_neko.glb"},
+	{"id": "pet_tanuki", "label": "TANUKI", "file": "kobo_tanuki.glb"},
+	{"id": "pet_fox", "label": "FOX", "file": "kobo_kitsune_fox.glb"},
+	{"id": "pet_deer", "label": "DEER", "file": "kobo_sika_deer.glb"},
+	{"id": "pet_boar", "label": "BOAR", "file": "kobo_inoshishi_boar.glb"},
+]
+const PET_DIR: String = "res://assets/store/animals/"
+const PET_HEIGHT: float = 1.15
+const PET_NODE: String = "PetModel"
+const Catalog = preload("res://sandbox/store_catalog.gd")
+
+static var _pet_id: String = ""
+static var _pet_clip: String = ""
 
 # Style table for the primitive bodies: how fat the limbs are, how big the head is
 # and whether the limbs are boxes (Roblox-ish) or capsules (soft dummy).
@@ -63,10 +83,129 @@ static func apply(player: Node3D, id: String = "") -> void:
 	clear_remote(player)
 	_clear_dummy(skel)
 	_set_original_visible(model, true)
+	if want.begins_with("pet_") and _pet_path(want) == "":
+		# The animals live in the downloadable store pack. If it is not mounted
+		# yet there is nothing to draw, so stay on the robot instead of claiming
+		# a body that is not there.
+		want = SKIN_ROBOT
+	if _pet_path(want) != "":
+		# Animal body: the robot mesh and every dummy shell are hidden and the
+		# animal plays its own clips.
+		_set_original_visible(model, false)
+		_clear_dummy(skel)
+		_attach_pet(player, want)
+		current = want
+		return
+	_clear_pet(player)
 	if STYLES.has(want):
 		_set_original_visible(model, false)
 		_build_dummy(skel, str(want))
 	current = want
+
+
+static func _pet_path(id: String) -> String:
+	if not id.begins_with("pet_"):
+		return ""
+	for p in PETS:
+		if str(p["id"]) == id:
+			var path: String = PET_DIR + str(p["file"])
+			return path if ResourceLoader.exists(path) else ""
+	return ""
+
+
+static func _attach_pet(player: Node3D, id: String) -> void:
+	if _pet_id == id and player.get_node_or_null(PET_NODE) != null:
+		return
+	_clear_pet(player)
+	var path: String = _pet_path(id)
+	if path == "":
+		return
+	var animal: Node3D = Catalog.build(path, "Idle")
+	if animal == null:
+		return
+	var box: AABB = _aabb(animal)
+	var height: float = maxf(box.size.y, 0.001)
+	var holder: Node3D = Node3D.new()
+	holder.name = PET_NODE
+	holder.scale = Vector3.ONE * (PET_HEIGHT / height)
+	holder.position = Vector3(0.0, -box.position.y * (PET_HEIGHT / height), 0.0)
+	player.add_child(holder)
+	var spin: Node3D = Node3D.new()
+	# The animal glbs face -Z already, the same as our controller, so no spin is
+	# needed; the 180 here used to point every pet at the camera.
+	spin.rotation_degrees.y = 0.0
+	holder.add_child(spin)
+	spin.add_child(animal)
+	_pet_id = id
+	_pet_clip = "Idle"
+
+
+static func _aabb(node: Node3D) -> AABB:
+	var box: AABB = AABB()
+	var first: bool = true
+	for mi in _all_meshes(node):
+		var m: MeshInstance3D = mi as MeshInstance3D
+		if m.mesh == null:
+			continue
+		var local: AABB = m.mesh.get_aabb()
+		var xf: Transform3D = m.transform
+		var parent: Node = m.get_parent()
+		while parent != null and parent != node:
+			if parent is Node3D:
+				xf = (parent as Node3D).transform * xf
+			parent = parent.get_parent()
+		var world: AABB = xf * local
+		box = world if first else box.merge(world)
+		first = false
+	return box
+
+
+static func _all_meshes(node: Node) -> Array:
+	var out: Array = []
+	if node is MeshInstance3D:
+		out.append(node)
+	for c in node.get_children():
+		out.append_array(_all_meshes(c))
+	return out
+
+
+static func _clear_pet(player: Node3D) -> void:
+	var old: Node = player.get_node_or_null(PET_NODE)
+	if old != null:
+		old.queue_free()
+		player.remove_child(old)
+	_pet_id = ""
+	_pet_clip = ""
+
+
+static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
+	if player == null or _pet_id == "":
+		return
+	var holder: Node3D = player.get_node_or_null(PET_NODE) as Node3D
+	if holder == null:
+		return
+	var animal: Node3D = holder.get_child(0).get_child(0) as Node3D if holder.get_child_count() > 0 else null
+	if animal == null:
+		return
+	var ap: AnimationPlayer = Catalog.find_player(animal)
+	if ap == null:
+		return
+	var clip: String = "Idle"
+	if not on_floor:
+		clip = "Jump_Start" if vy > 0.4 else ("Jump_Air" if vy < -0.4 else "Jump_Air")
+	elif speed > 4.6:
+		clip = "Run"
+	elif speed > 0.22:
+		clip = "Walk"
+	if clip == _pet_clip:
+		return
+	if not ap.has_animation(clip):
+		for fallback in ["Run", "Walk", "Idle"]:
+			if ap.has_animation(fallback):
+				clip = fallback
+				break
+	_pet_clip = clip
+	ap.play(clip, 0.15)
 
 
 static func apply_to_model(model_root: Node3D) -> void:
