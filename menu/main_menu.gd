@@ -153,8 +153,8 @@ func _on_level() -> void:
 		if _overlay != null:
 			_overlay.set_note(reason)
 		_set_buttons_enabled(true)
-	LevelHost.progress.connect(on_progress, CONNECT_ONE_SHOT)
-	LevelHost.failed.connect(on_fail, CONNECT_ONE_SHOT)
+	LevelHost.progress.connect(on_progress)
+	LevelHost.failed.connect(on_fail)
 	LevelHost.ensure(func(ok: bool) -> void:
 		if LevelHost.progress.is_connected(on_progress):
 			LevelHost.progress.disconnect(on_progress)
@@ -218,13 +218,17 @@ func _hold_overlay() -> void:
 func _process(_delta: float) -> void:
 	if _pending_path == "":
 		return
-	var status: int = ResourceLoader.load_threaded_get_status(_pending_path)
+	var info: Array = []
+	var status: int = ResourceLoader.load_threaded_get_status(_pending_path, info)
 	if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		if info.size() > 0 and _overlay != null:
+			_overlay.set_progress(clampf(float(info[0]), 0.0, 0.99))
 		return
 	if status == ResourceLoader.THREAD_LOAD_LOADED:
 		var scene: PackedScene = ResourceLoader.load_threaded_get(_pending_path) as PackedScene
 		_pending_path = ""
 		if _overlay != null:
+			_overlay.set_progress(1.0)
 			_overlay.set_note("building scene...")
 		await _hold_overlay()
 		set_process(false)

@@ -42,6 +42,8 @@ const PET_HEIGHT: float = 1.15
 const PET_NODE: String = "PetModel"
 const Catalog = preload("res://sandbox/store_catalog.gd")
 
+const SKIN_FILE: String = "user://skin.cfg"
+static var _loaded_pref: bool = false
 static var _pet_id: String = ""
 static var _pet_clip: String = ""
 
@@ -73,6 +75,10 @@ const LIMBS: Array = [
 static func apply(player: Node3D, id: String = "") -> void:
 	if player == null:
 		return
+	if id == "":
+		_load_pref()
+	else:
+		_save_pref(id)
 	var want: String = id if id != "" else current
 	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
 	if model == null:
@@ -84,10 +90,12 @@ static func apply(player: Node3D, id: String = "") -> void:
 	_clear_dummy(skel)
 	_set_original_visible(model, true)
 	if want.begins_with("pet_") and _pet_path(want) == "":
-		# The animals live in the downloadable store pack. If it is not mounted
-		# yet there is nothing to draw, so stay on the robot instead of claiming
-		# a body that is not there.
-		want = SKIN_ROBOT
+		# The animals live in the downloadable store pack. Until it is mounted
+		# there is nothing to draw, but the choice is kept: the panel re-applies
+		# it as soon as the pack reports ready, so picking a pet during the
+		# download still ends with the animal on screen.
+		current = want
+		return
 	if _pet_path(want) != "":
 		# Animal body: the robot mesh and every dummy shell are hidden and the
 		# animal plays its own clips.
@@ -101,6 +109,24 @@ static func apply(player: Node3D, id: String = "") -> void:
 		_set_original_visible(model, false)
 		_build_dummy(skel, str(want))
 	current = want
+
+
+static func _load_pref() -> void:
+	if _loaded_pref:
+		return
+	_loaded_pref = true
+	var cfg: ConfigFile = ConfigFile.new()
+	if cfg.load(SKIN_FILE) != OK:
+		return
+	var id: String = str(cfg.get_value("skin", "current", SKIN_ROBOT))
+	if id == SKIN_ROBOT or STYLES.has(id) or id.begins_with("pet_"):
+		current = id
+
+
+static func _save_pref(id: String) -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	cfg.set_value("skin", "current", id)
+	cfg.save(SKIN_FILE)
 
 
 static func _pet_path(id: String) -> String:

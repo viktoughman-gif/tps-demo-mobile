@@ -88,6 +88,8 @@ var _pending: Dictionary = {}          # "web:<name>" -> {"task": int, "label": 
 
 
 func _ready() -> void:
+	StorePack.state_changed.connect(_on_store_state)
+
 	layer = 31
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_thumb_host = Node.new()
@@ -1212,6 +1214,22 @@ func _on_draw() -> void:
 
 
 
+func _on_store_state() -> void:
+	if _draw_node:
+		_draw_node.queue_redraw()
+	if StorePack.has_pack() and str(_skins.current).begins_with("pet_"):
+		var body: Node3D = _player_body()
+		if body != null and body.get_node_or_null(_skins.PET_NODE) == null:
+			_skins.apply(body)
+
+
+func _player_body() -> Node3D:
+	var sync: Node = get_tree().get_first_node_in_group(&"player_input_sync")
+	if sync != null:
+		return sync.get_parent() as Node3D
+	return null
+
+
 func _skin_chip_count() -> int:
 	return _skins.available.size() + _skins.REMOTE.size()
 
@@ -1225,6 +1243,15 @@ func _skin_chip_id(i: int) -> String:
 
 
 func _skin_chip_label(i: int) -> String:
+	if _skin_pending == _skin_chip_id(i) and str(_skin_chip_id(i)).begins_with("pet_") and not StorePack.has_pack():
+		if StorePack.state == "error":
+			return "FAILED"
+		if StorePack.state == "loading":
+			return "%d%%" % int(StorePack.ratio * 100.0)
+	return _skin_chip_label_raw(i)
+
+
+func _skin_chip_label_raw(i: int) -> String:
 	var chip_id: String = _skin_chip_id(i)
 	if _skin_pending == chip_id and chip_id != "":
 		return "..."

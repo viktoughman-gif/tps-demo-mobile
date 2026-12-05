@@ -7,17 +7,24 @@ extends Node
 #
 # The pack is built from a stub project that only contains assets/store, see
 # tools/build_store_pack.sh in the repo.
+#
+# Downloads are streamed to a .part file and counted by bytes we see, not by a
+# Content-Length header: the proxied mirrors answer with chunked transfer, and
+# trusting the header left the picker with no percentage at all. A mirror that
+# stops sending is dropped after a few seconds so the next one gets the chance.
 
 signal progress(ratio: float)
 signal state_changed
 
 const MIRRORS: Array[String] = [
-	"https://raw.githubusercontent.com/viktoughman-gif/tps-demo-mobile/main/store.pck",
 	"https://gh-proxy.com/https://raw.githubusercontent.com/viktoughman-gif/tps-demo-mobile/main/store.pck",
+	"https://raw.githubusercontent.com/viktoughman-gif/tps-demo-mobile/main/store.pck",
 	"https://gh-proxy.com/https://github.com/viktoughman-gif/tps-demo-mobile/raw/main/store.pck",
 ]
 const LOCAL_PATH: String = "user://store.pck"
 const SAMPLE_PATH: String = "res://assets/store/animals/kobo_shiba_inu.glb"
+const EXPECTED_BYTES: int = 3005184
+const STALL_MS: int = 10000
 
 var mounted: bool = false
 var downloading: bool = false
@@ -27,14 +34,17 @@ var ratio: float = 0.0
 var _request: HTTPRequest = null
 var _mirror: int = 0
 var _done: Array = []
+var _last_bytes: int = 0
+var _last_move: int = 0
 
 
 func _ready() -> void:
 	# Built here rather than on demand: the panel may ask for the pack while the
 	# scene tree is still assembling, and add_child() would fail there.
 	_request = HTTPRequest.new()
-	_request.timeout = 40.0
-	_request.use_threads = true
+	_request.timeout = 60.0
+	_request.use_threads = not OS.has_feature("web")
+	_request.download_chunk_size = 65536
 	add_child(_request)
 	_request.request_completed.connect(_on_done_response)
 	if not FileAccess.file_exists(LOCAL_PATH):
@@ -62,6 +72,7 @@ func ensure(on_done: Callable) -> void:
 	ratio = 0.0
 	state_changed.emit()
 	_mirror = 0
+	_last_bytes = 0
 	_start_mirror()
 
 
@@ -69,8 +80,10 @@ func _start_mirror() -> void:
 	if _mirror >= MIRRORS.size():
 		_finish(false)
 		return
+	_request.cancel_request()
+	_last_bytes = 0
+	_last_move = Time.get_ticks_msec()
 	var err: int = _request.request(MIRRORS[_mirror])
-	printerr("store pack mirror %d -> %d" % [_mirror, err])
 	if err != OK:
 		_mirror += 1
 		_start_mirror()
@@ -79,16 +92,24 @@ func _start_mirror() -> void:
 func _process(_delta: float) -> void:
 	if not downloading or _request == null:
 		return
-	var total: float = float(_request.get_body_size())
-	if total <= 0.0:
+	var got: int = _request.get_downloaded_bytes()
+	if got > 0 and got != _last_bytes:
+		_last_bytes = got
+		_last_move = Time.get_ticks_msec()
+		ratio = clampf(float(got) / float(EXPECTED_BYTES), 0.0, 0.99)
+		progress.emit(ratio)
+		state_changed.emit()
+	elif Time.get_ticks_msec() - _last_move > STALL_MS:
+		_request.cancel_request()
+		_mirror += 1
+		_start_mirror()
+
+
+func _on_done_response(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if not downloading:
 		return
-	ratio = clampf(float(_request.get_downloaded_bytes()) / total, 0.0, 1.0)
-	progress.emit(ratio)
-
-
-func _on_done_response(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	printerr("store pack response code %d size %d" % [code, body.size()])
-	if code != 200 or body.size() < 1024:
+	var size: int = body.size()
+	if result != HTTPRequest.RESULT_SUCCESS or (code != 200 and code != 206) or size < int(EXPECTED_BYTES * 0.8):
 		_mirror += 1
 		_start_mirror()
 		return
