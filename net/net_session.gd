@@ -52,6 +52,7 @@ var _conn: WebRTCPeerConnection = null   # guest only
 var _sdp: String = ""
 var _cands: Array = []
 var _remote_set: bool = false   # guest: remote offer applied, ICE can be trickled
+var _client_due: float = -1.0  # guest: when its answer goes out
 var _connect_watch: float = 0.0 # guest: when the answer went out, to time it out
 var _next_peer_id: int = 2
 var _next_slot: int = 1
@@ -211,9 +212,6 @@ func reset() -> void:
 	own_tag = ""
 	_poll_active = false
 	_since = 0
-	_pub_kind = ""
-	_pub_blob = ""
-	_since = 0
 	if _poll != null and _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		_poll.cancel_request()
 	_clear_puppets()
@@ -252,11 +250,8 @@ func _offer_clean() -> void:
 	_cands.clear()
 	_remote_set = false
 	_connect_watch = 0.0
-	_offer_sdp = ""
-	_code_at = -1.0
-	_pub_kind = ""
-	_pub_blob = ""
-	_answer_sent = false
+	_ice_t = 0.0
+	_client_due = -1.0
 
 
 func _host_enet() -> void:
@@ -353,26 +348,57 @@ func _make_conn(tag: String) -> WebRTCPeerConnection:
 	return conn
 
 
+func _free_id() -> int:
+	for i in range(2, MAX_PLAYERS + 2):
+		var used: bool = false
+		for k in _links.keys():
+			if int(_links[k].get("id", 0)) == i:
+				used = true
+		if not used:
+			return i
+	return -1
+
+
+# --------------------------------------------------------------- host links
+
+func _on_join(tag: String) -> void:
+	if _links.has(tag):
+		return
+	var pid: int = _free_id()
+	if pid < 0:
+		_publish_raw("full|" + tag)
+		return
+	var conn: WebRTCPeerConnection = _make_conn(tag)
+	if conn == null:
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
+		return
+	if _rtc.add_peer(conn, pid) != OK:
+		return
+	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0, "sent": false}
+	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
+	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
+	conn.create_offer()
+
+
 func _on_local_description(type: String, sdp: String, tag: String) -> void:
-	# Publish the description the moment it exists and let ICE trickle behind it.
-	# Waiting for a fixed window used to mean the peer got an offer with no
-	# candidates in it and sat on "CONNECTING..." forever.
+	# This is the step the 2P build had and the mesh rewrite dropped: Godot hands
+	# us the SDP but does not install it, so it has to be set by hand on both ends
+	# or the peer never leaves "new".
+	var now: float = Time.get_ticks_msec()
 	if role == "host":
 		var l: Dictionary = _links.get(tag, {})
 		if l.is_empty():
 			return
+		var c = l.get("conn")
+		if c != null:
+			c.set_local_description("offer", sdp)
 		l["sdp"] = sdp
-		_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": sdp})])
-		# Anything gathered before the offer could be published goes right after it.
-		var buf: Array = l.get("cands", [])
-		for c in buf:
-			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
-		buf.clear()
-		status.emit("OFFER SENT  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
+		l["due"] = now + 800.0
 	else:
+		if _conn != null:
+			_conn.set_local_description("answer", sdp)
 		_sdp = sdp
-		_publish_raw("answer|%s|%s" % [own_tag, _pack({"s": sdp})])
-		status.emit("HANDSHAKE SENT  ·  CONNECTING...")
+		_client_due = now + 800.0
 
 
 func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> void:
@@ -380,73 +406,36 @@ func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> 
 		var l: Dictionary = _links.get(tag, {})
 		if l.is_empty():
 			return
-		if str(l.get("sdp", "")) == "":
-			(l["cands"] as Array).append({"m": media, "i": index, "n": name})
-			return
-		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
+		(l["cands"] as Array).append({"m": media, "i": index, "n": name})
+		if str(l.get("sdp", "")) != "":
+			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
 	else:
-		if not _remote_set:
-			_cands.append({"m": media, "i": index, "n": name})
-			return
-		_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, media, index, name])
-
-
-var _pub_tag: String = ""
-var _offer_sdp: String = ""
-var _code_at: float = -1.0
-var _pub_kind: String = ""
-var _pub_blob: String = ""
-var _answer_sent: bool = false
-
-# --------------------------------------------------------------- host links
-
-func _add_link(tag: String) -> void:
-	if _links.size() >= MAX_PLAYERS - 1:
-		_publish_raw("full|" + tag)
-		return
-	var conn: WebRTCPeerConnection = _make_conn(tag)
-	if conn == null:
-		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
-		return
-	var pid: int = _next_peer_id
-	_next_peer_id += 1
-	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": []}
-	if _rtc.add_peer(conn, pid) != OK:
-		_links.erase(tag)
-		return
-	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
-	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
-	conn.create_offer()
-
-
-func _resend_offer(tag: String) -> void:
-	var l: Dictionary = _links.get(tag, {})
-	if l.is_empty() or str(l.get("sdp", "")) == "":
-		return
-	_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": l["sdp"]})])
-	for c in (l.get("cands", []) as Array):
-		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
+		_cands.append({"m": media, "i": index, "n": name})
+		if _remote_set:
+			_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, media, index, name])
 
 
 func _apply_answer(tag: String, blob: Dictionary) -> void:
 	var l: Dictionary = _links.get(tag, {})
 	if l.is_empty():
 		return
-	var conn = l.get("conn")
-	if conn == null:
+	var c = l.get("conn")
+	if c == null or bool(l.get("answered", false)):
 		return
-	conn.set_remote_description("answer", str(blob.get("s", "")))
-	for c in blob.get("c", []):
-		conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
-	# Host candidates buffered before the answer arrived still need to reach the guest.
-	for c in (l.get("cands", []) as Array):
-		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
-	(l["cands"] as Array).clear()
+	l["answered"] = true
+	if c.set_remote_description("answer", str(blob.get("s", ""))) != OK:
+		failed.emit("ANSWER APPLY FAILED")
+		return
+	for cd in blob.get("c", []):
+		c.add_ice_candidate(str(cd["m"]), int(cd["i"]), str(cd["n"]))
+	for cd in (l.get("cands", []) as Array):
+		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(cd["m"]), int(cd["i"]), str(cd["n"])])
 
 
 func _accept_offer(blob: Dictionary, pid: int) -> void:
-	_poll_active = false
-	status.emit("ROOM FOUND  ·  CONNECTING...")
+	if _conn != null or joined_flag:
+		return
+	status.emit("ROOM FOUND  ·  BUILDING ANSWER...")
 	_rtc = WebRTCMultiplayerPeer.new()
 	if _rtc.create_client(pid) != OK:
 		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
@@ -461,23 +450,38 @@ func _accept_offer(blob: Dictionary, pid: int) -> void:
 	multiplayer.multiplayer_peer = _rtc
 	local_id = pid
 	_wire_peer_signals()
+	_connect_watch = Time.get_ticks_msec() / 1000.0
 	if _conn.set_remote_description("offer", str(blob.get("s", ""))) != OK:
 		failed.emit("OFFER APPLY FAILED")
 		return
+	for cd in blob.get("c", []):
+		_conn.add_ice_candidate(str(cd["m"]), int(cd["i"]), str(cd["n"]))
 	_remote_set = true
-	for c in blob.get("c", []):
-		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
-	# Candidates we gathered while the offer was still in flight go out now.
-	for c in _cands:
-		_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, str(c["m"]), int(c["i"]), str(c["n"])])
-	_cands.clear()
-	_connect_watch = Time.get_ticks_msec() / 1000.0
+
+
+func _publish_due() -> void:
+	var now: float = Time.get_ticks_msec()
+	if role == "host":
+		for tag in _links.keys():
+			var l: Dictionary = _links[tag]
+			if bool(l.get("sent", false)) or str(l.get("sdp", "")) == "":
+				continue
+			if float(l.get("due", 0.0)) <= 0.0 or now < float(l["due"]):
+				continue
+			l["sent"] = true
+			_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": l["sdp"], "c": l["cands"]})])
+	elif role == "client":
+		if _client_due > 0.0 and now >= _client_due:
+			_client_due = -1.0
+			_publish_raw("answer|%s|%s" % [own_tag, _pack({"s": _sdp, "c": _cands})])
+			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 
 
 # ------------------------------------------------------------------ packets
 
 func _process(delta: float) -> void:
 	_flush_outbox()
+	_publish_due()
 	_tick_join_watch()
 	_tick_poll()
 	_tick_lobby(delta)
@@ -596,25 +600,21 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 				if room_password != "" and given != room_password:
 					_publish_raw("deny|" + parts[1])
 					continue
-				if _links.has(parts[1]):
-					# A guest that lost the offer asks again: hand it the same one
-					# instead of silently ignoring the request.
-					_resend_offer(parts[1])
-				else:
-					_add_link(parts[1])
+				_on_join(parts[1])
 			elif kind == "answer" and parts.size() >= 3:
 				_apply_answer(parts[1], _unpack(parts[2]))
+			elif kind == "cand" and parts.size() >= 6 and parts[2] == "G":
+				var l: Dictionary = _links.get(parts[1], {})
+				var c = l.get("conn")
+				if c != null:
+					c.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 			elif kind == "bye":
 				_drop_link(parts[1])
 		elif role == "client" and parts[1] == own_tag:
 			if kind == "offer" and parts.size() >= 4:
-				if not _remote_set:
-					_accept_offer(_unpack(parts[3]), int(parts[2]))
+				_accept_offer(_unpack(parts[3]), int(parts[2]))
 			elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
-				if _conn == null or not _remote_set:
-					# Offer not applied yet: hold it and send it once the offer lands.
-					_cands.append({"m": parts[3], "i": int(parts[4]), "n": parts[5]})
-				else:
+				if _conn != null and _remote_set:
 					_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 			elif kind == "deny":
 				_join_at = 0.0
@@ -723,6 +723,8 @@ func _wire_peer_signals() -> void:
 
 
 func _on_peer_connected(id: int) -> void:
+	_poll_active = false
+	_connect_watch = 0.0
 	if role == "client":
 		local_id = int(multiplayer.get_unique_id())
 	if role == "host":
