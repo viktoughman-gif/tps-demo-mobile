@@ -29,6 +29,7 @@ var _thumb_host: Node = null
 var _thumbs: Dictionary = {}
 var _thumb_queue: Array = []
 var _thumb_tries: Dictionary = {}
+var _had_pack: bool = false
 
 var _add_rect: Rect2 = Rect2()
 var _skin_rect: Rect2 = Rect2()
@@ -1262,8 +1263,17 @@ func _on_draw() -> void:
 
 
 func _on_store_state() -> void:
-	if _draw_node:
-		_draw_node.queue_redraw()
+	# A pack that just mounted changes the catalog itself, not just the badges:
+	# the rows have to be rebuilt from the freshly enumerable folder.
+	if StorePack.has_pack() != _had_pack:
+		# Only when the pack actually appears: progress ticks fire every chunk,
+		# and rebuilding 573 cards per chunk would stutter the download.
+		_had_pack = StorePack.has_pack()
+		if _had_pack:
+			StoreCatalog.invalidate()
+			_layout()
+		if _draw_node:
+			_draw_node.queue_redraw()
 	if StorePack.has_pack() and str(_skins.current).begins_with("pet_"):
 		var body: Node3D = _player_body()
 		if body != null and body.get_node_or_null(_skins.PET_NODE) == null:

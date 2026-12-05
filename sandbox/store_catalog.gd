@@ -30,6 +30,17 @@ const MESH_DIR: String = "res://assets/store/the80s_all/Meshes/"
 # just the flat files that happened to sit at the zip root.
 const PROPS: Array = []   # filled from MESH_DIR on first use
 
+# Bootstrap cards. The store pack is lazy, so before it is downloaded the meshes
+# folder does not exist at all - and a catalog that lists nothing cannot be
+# tapped, so the pack would never be fetched. These ten are the pack's most
+# recognisable pieces and double as the "download me" affordance.
+const FALLBACK: Array = [
+	"EAThe80_ArmChair_01a.glb", "EA_Prop_F_Sofa_01a.glb", "EAThe80_Lamp_Red_01a.glb",
+	"EAThe80_Prop_Radio_01a.glb", "EAThe80_Prop_Clock_01a.glb", "EAThe80_Prop_Carpet_01a.glb",
+	"EAThe80_BedsideTable_01a.glb", "EAThe80_KitchenTable.glb", "EAThe80_Posters_02a.glb",
+	"EAThe80_Chatter_Telephone_Toy_01a.glb",
+]
+
 const GROUPS: Array = [
 	{"name": "80S ROOM KIT", "keys": ["wall", "window", "door", "ceiling", "celin", "floor", "cornice", "skirt", "column", "plank", "detail", "sunshaft"]},
 	{"name": "80S KITCHEN", "keys": ["kitchen", "cup", "bowl", "plate", "bottle", "mixer", "toast", "microwave", "cooker", "coffee", "kettle", "knife", "fork", "spoon", "bread", "cake", "food", "yoghurt", "sink", "pot", "canister", "trash", "salt", "pepper", "mustard", "tea", "tray", "dough", "vase"]},
@@ -73,8 +84,21 @@ static func items() -> Array:
 		if ra != rb:
 			return ra < rb
 		return str(a["label"]) < str(b["label"]))
-	_items_cache = out
+	# Never memoise a catalog that has no 80s models: the panel asks for the list
+	# while the store pack is still downloading, and caching that answer meant
+	# the section stayed at six animals even after the pack mounted.
+	var has_props: bool = false
+	for e in out:
+		if str(e.get("group", "")) != "ANIMALS":
+			has_props = true
+			break
+	if has_props:
+		_items_cache = out
 	return out
+
+
+static func invalidate() -> void:
+	_items_cache.clear()
 
 
 static func _rank(group: String) -> int:
@@ -110,12 +134,19 @@ static func _pretty(file: String) -> String:
 	return base
 
 
+static func _fallback_props() -> Array:
+	var out: Array = []
+	for f in FALLBACK:
+		out.append({"label": _pretty(str(f)), "file": str(f), "group": "80S PROPS"})
+	return out
+
+
 static func _props() -> Array:
 	if not PROPS.is_empty():
 		return PROPS
 	var dir: DirAccess = DirAccess.open(MESH_DIR)
 	if dir == null:
-		return PROPS
+		return _fallback_props()
 	var files: Array = []
 	for f in dir.get_files():
 		# Inside a mounted .pck the directory lists the import sidecars
@@ -127,9 +158,13 @@ static func _props() -> Array:
 			name = name.substr(0, name.length() - 7)
 		elif name.ends_with(".remap"):
 			name = name.substr(0, name.length() - 6)
-		if name.ends_with(".glb"):
+		# The project folder holds both "x.glb" and "x.glb.import", the pck only
+		# the latter, so keep the first occurrence of either.
+		if name.ends_with(".glb") and not files.has(name):
 			files.append(name)
 	files.sort()
+	if files.is_empty():
+		return _fallback_props()
 	var out: Array = []
 	for f in files:
 		var label: String = _pretty(str(f))
