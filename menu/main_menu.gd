@@ -27,6 +27,7 @@ var _overlay_since: int = 0
 
 func _ready() -> void:
 	Net.joined.connect(_on_net_joined)
+	call_deferred("_ready_debug_lobby")
 	var bg: ColorRect = ColorRect.new()
 	bg.color = Color(0.043, 0.055, 0.075)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -182,6 +183,15 @@ func _enter(key: String, path: String, label: String) -> void:
 	_begin_scene(path, label)
 
 
+func _ready_debug_lobby() -> void:
+	# Local only: LOBBY_DEBUG=sandbox|join jumps straight into the 2P panel.
+	if not OS.has_environment("LOBBY_DEBUG"):
+		return
+	_open_lobby("sandbox", "SANDBOX")
+	if OS.get_environment("LOBBY_DEBUG") == "join":
+		_lobby._on_join()
+
+
 func _open_lobby(key: String, label: String) -> void:
 	_status.text = ""
 	_set_buttons_enabled(false)
@@ -330,11 +340,29 @@ func _on_net_joined() -> void:
 
 func _on_exit() -> void:
 	if OS.has_feature("web"):
-		# A browser tab cannot be closed by the page; tell the player instead.
-		_status.text = "BUILD CLOSED - you can close this tab now"
-		for child in _content.get_children():
-			if child is Button:
-				child.disabled = true
+		# Browsers only let a page close a tab it opened itself, so try, and if
+		# the tab still exists drop a full screen "close me" card over the game.
+		var js: String = """
+(function(){
+  try { window.open('', '_self'); window.close(); } catch (e) {}
+  setTimeout(function(){
+    if (window.closed) { return; }
+    var d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#05070c;color:#eef2ff;' +
+      'font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;' +
+      'align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px';
+    d.innerHTML = '<div style="font-size:15px;letter-spacing:2px;opacity:.6">SESSION ENDED</div>' +
+      '<div style="font-size:26px;font-weight:600">Close this tab to finish</div>' +
+      '<div style="font-size:15px;opacity:.7;max-width:320px;line-height:1.5">' +
+      'This browser does not let the page close itself. Swipe or tap the tab close button above.</div>';
+    document.body.appendChild(d);
+  }, 500);
+})();
+"""
+		if JavaScriptBridge.get_interface("window") != null:
+			JavaScriptBridge.eval(js, true)
+		else:
+			_status.text = "SESSION ENDED - close this tab"
 	else:
 		quit.emit()
 		get_tree().quit()

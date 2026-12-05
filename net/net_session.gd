@@ -33,7 +33,7 @@ const CODE_DELAY: float = 1.4
 # same topic - so the players only swap a 6-character room code, never a wall
 # of SDP text.
 const RELAY: String = "https://ntfy.sh"
-const ROOM_ALPHABET: String = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
 
 var role: String = "off"          # off / host / client
@@ -127,6 +127,7 @@ func start_join(code: String = "") -> void:
 	role = "client"
 	mode_id = ""
 	room_code = code.strip_edges().to_upper().replace(" ", "").replace("-", "")
+	room_code = room_code.substr(0, 6)
 	if is_web():
 		transport = "webrtc"
 		_join_webrtc()
@@ -229,8 +230,8 @@ func _host_webrtc() -> void:
 
 
 func _join_webrtc() -> void:
-	if room_code.length() < 5:
-		failed.emit("TYPE THE 6-CHARACTER ROOM CODE")
+	if room_code.length() < 6:
+		failed.emit("TYPE ALL 6 DIGITS")
 		return
 	status.emit("LOOKING FOR ROOM %s..." % room_code)
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
