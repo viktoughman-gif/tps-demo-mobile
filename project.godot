@@ -26,6 +26,7 @@ buses/default_bus_layout="uid://vtdn63d3ksc2"
 
 Settings="*res://menu/settings.gd"
 LevelHost="*res://level_host.gd"
+StorePack="*res://assets/store_host.gd"
 TouchControls="*res://touch/touch_controls.gd"
 EditorTools="*res://editor/editor_tools.gd"
 SpawnPanel="*res://editor/spawn_panel.gd"

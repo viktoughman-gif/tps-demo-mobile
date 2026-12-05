@@ -183,8 +183,14 @@ func _layout() -> void:
 	y = _pack_rows(_web_items, y, "")
 	var store_rows: Array = _store_rows()
 	if not store_rows.is_empty():
-		y = _pack_header("ASSET STORE", y, false)
+		y = _pack_header("ASSET STORE", y, not StorePack.has_pack())
 		y = _pack_rows(store_rows, y, "")
+		# Cards that cannot resolve mean the pack is not mounted yet: start the
+		# fetch here so the section fills itself in without a tap.
+		for row in store_rows:
+			if bool(row.get("pack", false)) and bool(row.get("web", false)):
+				_ensure_store_pack()
+				break
 
 	_content_h = y
 	_max_scroll = maxf(0.0, _content_h - _panel_rect.size.y)
@@ -420,6 +426,8 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		_add_touch = index
 		if _open:
 			_scroll = 0.0
+			if not StorePack.has_pack() and not StorePack.downloading:
+				_ensure_store_pack()
 			if _web_items.is_empty() and _index_state != "loading":
 				_load_index()
 			_queue_thumbnails()
@@ -565,6 +573,11 @@ func _begin_drag_out(pos: Vector2) -> void:
 	var ground: Vector3 = _ground_xz(pos)
 	var at: Vector3 = ground if ground != Vector3.INF else _drop_point()
 	if str(card.get("res", "")) != "":
+		if not ResourceLoader.exists(str(card["res"])):
+			_ensure_store_then(card, at)
+			_press_touch = -1
+			_place_touch = -1
+			return
 		var stored: Node3D = _spawn_store(card, at)
 		if stored == null:
 			return
@@ -693,6 +706,9 @@ func _tap_card(pos: Vector2) -> void:
 				_load_index()
 			return
 		if str(card.get("res", "")) != "":
+			if not ResourceLoader.exists(str(card["res"])):
+				_ensure_store_then(card, _drop_point())
+				return
 			_spawn_store(card, _drop_point())
 			return
 		if bool(card.get("web", false)):
@@ -759,21 +775,48 @@ func _select_new(prop: Node3D) -> void:
 
 
 func _store_rows() -> Array:
-	# Store packs ship as res:// resources, so there is no download step: the
-	# card is ready the moment the panel draws.
+	# The store is its own resource pack (store.pck) mounted at runtime, exactly
+	# like the demo level pack. Until it is mounted the models are simply not
+	# resolvable, so the card advertises DOWNLOAD; running from the project
+	# folder everything is already on disk.
 	var rows: Array = []
 	var i: int = 0
 	for entry in StoreCatalog.items():
+		var res: String = str(entry["res"])
 		rows.append({
 			"key": "store:%d" % i,
 			"label": str(entry["label"]),
-			"res": str(entry["res"]),
+			"res": res,
 			"anim": str(entry["anim"]),
 			"mat": str(entry.get("mat", "")),
-			"web": false,
+			"web": not ResourceLoader.exists(res),
+			"pack": true,
 		})
 		i += 1
 	return rows
+
+
+func _ensure_store_pack() -> void:
+	StorePack.ensure(func(ok: bool) -> void:
+		if ok:
+			_layout()
+			_queue_thumbnails()
+		elif _draw_node:
+			_draw_node.queue_redraw()
+	)
+
+
+func _ensure_store_then(card: Dictionary, at: Vector3) -> void:
+	if StorePack.downloading:
+		return
+	StorePack.ensure(func(ok: bool) -> void:
+		if ok:
+			_layout()
+			_queue_thumbnails()
+			_spawn_store(card, at)
+		elif _draw_node:
+			_draw_node.queue_redraw()
+	)
 
 
 func _spawn_store(card: Dictionary, at: Vector3) -> Node3D:
@@ -1041,7 +1084,14 @@ func _on_draw() -> void:
 			var title_font: int = int(18.0 * s)
 			_draw_node.draw_rect(vis, Color(0.16, 0.18, 0.24, 0.9))
 			var hint: String = ""
-			if bool(card.get("tappable", false)):
+			if bool(card.get("tappable", false)) and title == "ASSET STORE":
+				if StorePack.downloading:
+					hint = "LOADING %d%%" % int(StorePack.ratio * 100.0)
+				elif not StorePack.has_pack():
+					hint = "DOWNLOAD"
+				else:
+					hint = "READY"
+			elif bool(card.get("tappable", false)):
 				if _index_state == "loading":
 					hint = "LOADING"
 				elif _index_state == "error":
