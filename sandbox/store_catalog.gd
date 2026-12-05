@@ -118,8 +118,17 @@ static func _props() -> Array:
 		return PROPS
 	var files: Array = []
 	for f in dir.get_files():
-		if f.ends_with(".glb"):
-			files.append(f)
+		# Inside a mounted .pck the directory lists the import sidecars
+		# ("*.glb.import") instead of the raw files the editor sees, so the
+		# suffix has to be normalised before the filter - otherwise the catalog
+		# came back empty in the web build and the whole section vanished.
+		var name: String = str(f)
+		if name.ends_with(".import"):
+			name = name.substr(0, name.length() - 7)
+		elif name.ends_with(".remap"):
+			name = name.substr(0, name.length() - 6)
+		if name.ends_with(".glb"):
+			files.append(name)
 	files.sort()
 	var out: Array = []
 	for f in files:
