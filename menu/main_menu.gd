@@ -188,8 +188,8 @@ func _ready_debug_lobby() -> void:
 	if not OS.has_environment("LOBBY_DEBUG"):
 		return
 	_open_lobby("sandbox", "SANDBOX")
-	if OS.get_environment("LOBBY_DEBUG") == "join":
-		_lobby._on_join()
+	if OS.has_environment("NET_AUTOHOST"):
+		_lobby._on_host()
 
 
 func _open_lobby(key: String, label: String) -> void:

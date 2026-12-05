@@ -296,7 +296,11 @@ func _host_webrtc() -> void:
 	_poll_active = true
 	_poll_at = 0.0
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
-	status.emit("ROOM %s OPEN - WAITING FOR PLAYERS" % room_code)
+	# The host goes straight into the game: players can join whenever, and the
+	# room keeps advertising itself from inside the scene.
+	joined_flag = true
+	joined.emit()
+	status.emit("ROOM %s OPEN - LISTED FOR OTHERS" % room_code)
 
 
 func _join_webrtc() -> void:
@@ -444,12 +448,9 @@ func _publish_raw(body: String) -> void:
 func _tick_poll() -> void:
 	if not _poll_active:
 		return
-	if int(Time.get_unix_time_from_system()) > _deadline:
+	if role != "host" and int(Time.get_unix_time_from_system()) > _deadline:
 		_poll_active = false
-		if role == "host":
-			failed.emit("NO PLAYERS JOINED IN TIME - CODE %s" % room_code)
-		else:
-			failed.emit("ROOM %s NOT FOUND" % room_code)
+		failed.emit("ROOM %s NOT FOUND" % room_code)
 		return
 	if _poll == null or _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
