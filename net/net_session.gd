@@ -51,6 +51,8 @@ var _links: Dictionary = {}       # host only: tag -> {conn, id, sdp, cands}
 var _conn: WebRTCPeerConnection = null   # guest only
 var _sdp: String = ""
 var _cands: Array = []
+var _remote_set: bool = false   # guest: remote offer applied, ICE can be trickled
+var _connect_watch: float = 0.0 # guest: when the answer went out, to time it out
 var _next_peer_id: int = 2
 var _next_slot: int = 1
 var _peer_slot: Dictionary = {}
@@ -248,6 +250,8 @@ func leave() -> void:
 
 func _offer_clean() -> void:
 	_cands.clear()
+	_remote_set = false
+	_connect_watch = 0.0
 	_offer_sdp = ""
 	_code_at = -1.0
 	_pub_kind = ""
@@ -350,19 +354,25 @@ func _make_conn(tag: String) -> WebRTCPeerConnection:
 
 
 func _on_local_description(type: String, sdp: String, tag: String) -> void:
+	# Publish the description the moment it exists and let ICE trickle behind it.
+	# Waiting for a fixed window used to mean the peer got an offer with no
+	# candidates in it and sat on "CONNECTING..." forever.
 	if role == "host":
 		var l: Dictionary = _links.get(tag, {})
 		if l.is_empty():
 			return
 		l["sdp"] = sdp
-		_code_at = Time.get_ticks_msec() + 900.0
-		_pub_kind = "offer"
-		_pub_tag = tag
+		_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": sdp})])
+		# Anything gathered before the offer could be published goes right after it.
+		var buf: Array = l.get("cands", [])
+		for c in buf:
+			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
+		buf.clear()
+		status.emit("OFFER SENT  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
 	else:
 		_sdp = sdp
-		_code_at = Time.get_ticks_msec() + 900.0
-		_pub_kind = "answer"
-		_pub_tag = own_tag
+		_publish_raw("answer|%s|%s" % [own_tag, _pack({"s": sdp})])
+		status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 
 
 func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> void:
@@ -370,9 +380,15 @@ func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> 
 		var l: Dictionary = _links.get(tag, {})
 		if l.is_empty():
 			return
-		(l["cands"] as Array).append({"m": media, "i": index, "n": name})
+		if str(l.get("sdp", "")) == "":
+			(l["cands"] as Array).append({"m": media, "i": index, "n": name})
+			return
+		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
 	else:
-		_cands.append({"m": media, "i": index, "n": name})
+		if not _remote_set:
+			_cands.append({"m": media, "i": index, "n": name})
+			return
+		_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, media, index, name])
 
 
 var _pub_tag: String = ""
@@ -403,6 +419,15 @@ func _add_link(tag: String) -> void:
 	conn.create_offer()
 
 
+func _resend_offer(tag: String) -> void:
+	var l: Dictionary = _links.get(tag, {})
+	if l.is_empty() or str(l.get("sdp", "")) == "":
+		return
+	_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": l["sdp"]})])
+	for c in (l.get("cands", []) as Array):
+		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
+
+
 func _apply_answer(tag: String, blob: Dictionary) -> void:
 	var l: Dictionary = _links.get(tag, {})
 	if l.is_empty():
@@ -413,6 +438,10 @@ func _apply_answer(tag: String, blob: Dictionary) -> void:
 	conn.set_remote_description("answer", str(blob.get("s", "")))
 	for c in blob.get("c", []):
 		conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
+	# Host candidates buffered before the answer arrived still need to reach the guest.
+	for c in (l.get("cands", []) as Array):
+		_publish_raw("cand|%s|H|%s|%d|%s" % [tag, str(c["m"]), int(c["i"]), str(c["n"])])
+	(l["cands"] as Array).clear()
 
 
 func _accept_offer(blob: Dictionary, pid: int) -> void:
@@ -435,25 +464,19 @@ func _accept_offer(blob: Dictionary, pid: int) -> void:
 	if _conn.set_remote_description("offer", str(blob.get("s", ""))) != OK:
 		failed.emit("OFFER APPLY FAILED")
 		return
+	_remote_set = true
 	for c in blob.get("c", []):
 		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
+	# Candidates we gathered while the offer was still in flight go out now.
+	for c in _cands:
+		_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, str(c["m"]), int(c["i"]), str(c["n"])])
+	_cands.clear()
+	_connect_watch = Time.get_ticks_msec() / 1000.0
 
 
 # ------------------------------------------------------------------ packets
 
 func _process(delta: float) -> void:
-	if _code_at >= 0.0 and Time.get_ticks_msec() >= _code_at:
-		_code_at = -1.0
-		if _pub_kind == "offer":
-			var l: Dictionary = _links.get(_pub_tag, {})
-			if not l.is_empty():
-				var blob: String = _pack({"s": l["sdp"], "c": l["cands"]})
-				_publish_raw("offer|%s|%d|%s" % [_pub_tag, int(l["id"]), blob])
-				status.emit("ROOM %s  ·  %d/%d PLAYERS" % [room_code, multiplayer.get_peers().size() + 1, MAX_PLAYERS])
-		elif _pub_kind == "answer":
-			_publish_raw("answer|%s|%s" % [_pub_tag, _pack({"s": _sdp, "c": _cands})])
-			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
-		_pub_kind = ""
 	_flush_outbox()
 	_tick_join_watch()
 	_tick_poll()
@@ -464,7 +487,21 @@ func _process(delta: float) -> void:
 func _tick_join_watch() -> void:
 	# A guest that got no answer is not left staring at a spinner: it re-asks once
 	# or twice and then says so.
-	if role != "client" or joined_flag or _join_at <= 0.0:
+	if role != "client" or joined_flag:
+		return
+	if _connect_watch > 0.0:
+		# Answer is out but the peer never came up: report the real ICE state so a
+		# screenshot says whether it is still checking or actually failed.
+		_ice_t += get_process_delta_time()
+		if _ice_t > 2.0:
+			_ice_t = 0.0
+			status.emit("CONNECTING  ·  ICE %s" % _ice_name())
+		if Time.get_ticks_msec() / 1000.0 - _connect_watch > 14.0:
+			_connect_watch = 0.0
+			_poll_active = false
+			failed.emit("COULD NOT CONNECT - TAP THE ROOM AGAIN")
+		return
+	if _join_at <= 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if _poll_active and now - _join_at > 8.0 and _join_tries < 2:
@@ -476,6 +513,17 @@ func _tick_join_watch() -> void:
 		_join_at = 0.0
 		_poll_active = false
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
+
+
+var _ice_t: float = 0.0
+
+
+func _ice_name() -> String:
+	if _conn == null:
+		return "NO LINK"
+	var names: Array = ["NEW", "CHECKING", "CONNECTED", "DISCONNECTED", "FAILED", "CLOSED"]
+	var st: int = int(_conn.get_connection_state())
+	return str(names[st]) if st >= 0 and st < names.size() else str(st)
 
 
 func _publish_raw(body: String) -> void:
@@ -543,19 +591,31 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 		if OS.has_environment("NET_DEBUG"):
 			print("[net] %s saw %s" % [role, payload.substr(0, 20)])
 		if role == "host":
-			if kind == "join" and not _links.has(parts[1]):
+			if kind == "join":
 				var given: String = parts[2] if parts.size() >= 3 else ""
 				if room_password != "" and given != room_password:
 					_publish_raw("deny|" + parts[1])
 					continue
-				_add_link(parts[1])
+				if _links.has(parts[1]):
+					# A guest that lost the offer asks again: hand it the same one
+					# instead of silently ignoring the request.
+					_resend_offer(parts[1])
+				else:
+					_add_link(parts[1])
 			elif kind == "answer" and parts.size() >= 3:
 				_apply_answer(parts[1], _unpack(parts[2]))
 			elif kind == "bye":
 				_drop_link(parts[1])
 		elif role == "client" and parts[1] == own_tag:
 			if kind == "offer" and parts.size() >= 4:
-				_accept_offer(_unpack(parts[3]), int(parts[2]))
+				if not _remote_set:
+					_accept_offer(_unpack(parts[3]), int(parts[2]))
+			elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
+				if _conn == null or not _remote_set:
+					# Offer not applied yet: hold it and send it once the offer lands.
+					_cands.append({"m": parts[3], "i": int(parts[4]), "n": parts[5]})
+				else:
+					_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 			elif kind == "deny":
 				_join_at = 0.0
 				_poll_active = false
