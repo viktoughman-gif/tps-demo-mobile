@@ -28,6 +28,14 @@ const ENET_PORT: int = 7777
 const SEND_INTERVAL: float = 0.08
 const CODE_DELAY: float = 1.4
 
+# Signalling without a server of our own: a public ntfy topic acts as a tiny
+# mailbox. The host posts one offer, the guest posts one answer, both poll the
+# same topic - so the players only swap a 6-character room code, never a wall
+# of SDP text.
+const RELAY: String = "https://ntfy.sh"
+const ROOM_ALPHABET: String = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+const WAIT_SECONDS: int = 150
+
 var role: String = "off"          # off / host / client
 var transport: String = "none"    # none / webrtc / enet
 var mode_id: String = ""
@@ -40,6 +48,16 @@ var _conn: WebRTCPeerConnection = null
 var _cands: Array = []
 var _offer_sdp: String = ""
 var _code_at: float = -1.0
+var room_code: String = ""
+var _post: HTTPRequest = null
+var _poll: HTTPRequest = null
+var _poll_active: bool = false
+var _poll_at: float = 0.0
+var _since: int = 0
+var _deadline: int = 0
+var _pub_kind: String = ""
+var _pub_blob: String = ""
+var _answer_sent: bool = false
 
 var _stage: Node = null
 var _local_player: Node3D = null
@@ -49,6 +67,13 @@ var _send_t: float = 0.0
 
 
 func _ready() -> void:
+	_post = HTTPRequest.new()
+	_post.timeout = 12.0
+	add_child(_post)
+	_poll = HTTPRequest.new()
+	_poll.timeout = 12.0
+	_poll.request_completed.connect(_on_poll_done)
+	add_child(_poll)
 	# Dev hooks: two processes on one machine, no lobby UI, for exercising the
 	# packet layer over ENet without a browser.
 	var host_mode: String = OS.get_environment("NET_HOST_MODE")
@@ -79,7 +104,8 @@ func is_multi() -> bool:
 
 
 func is_web() -> bool:
-	return OS.has_feature("web")
+	# NET_FORCE_WEB lets a desktop build exercise the browser signalling UI.
+	return OS.has_feature("web") or OS.has_environment("NET_FORCE_WEB")
 
 
 # ---------------------------------------------------------------- host / join
@@ -96,13 +122,14 @@ func start_host(mode: String) -> void:
 		_host_enet()
 
 
-func start_join() -> void:
+func start_join(code: String = "") -> void:
 	reset()
 	role = "client"
 	mode_id = ""
+	room_code = code.strip_edges().to_upper().replace(" ", "").replace("-", "")
 	if is_web():
 		transport = "webrtc"
-		status.emit("PASTE THE HOST CODE")
+		_join_webrtc()
 	else:
 		transport = "enet"
 		_join_enet()
@@ -114,6 +141,14 @@ func reset() -> void:
 	_cands.clear()
 	_offer_sdp = ""
 	_code_at = -1.0
+	room_code = ""
+	_poll_active = false
+	_pub_kind = ""
+	_pub_blob = ""
+	_answer_sent = false
+	_since = 0
+	if _poll != null and _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_poll.cancel_request()
 	_clear_puppets()
 	if _conn != null:
 		_conn.close()
@@ -157,25 +192,53 @@ func _join_enet() -> void:
 	_retarget_local_id()
 
 
-# WebRTC: browser path. Offer/answer are exchanged as copy/paste codes.
+# WebRTC: browser path. The offer/answer travel through a public ntfy topic,
+# so the players only share a short room code.
+func _new_room_code() -> String:
+	var code: String = ""
+	for i in 6:
+		code += ROOM_ALPHABET[randi() % ROOM_ALPHABET.length()]
+	return code
+
+
+func _topic() -> String:
+	return "tps2p-" + room_code.to_lower()
+
+
 func _host_webrtc() -> void:
+	if room_code == "":
+		room_code = _new_room_code()
 	_rtc = WebRTCMultiplayerPeer.new()
 	if _rtc.create_server() != OK:
-		failed.emit("WEBRTC UNAVAILABLE")
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	_conn = _make_conn()
 	if _conn == null:
-		failed.emit("WEBRTC UNAVAILABLE")
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	if _rtc.add_peer(_conn, 2) != OK:
-		failed.emit("WEBRTC PEER REJECTED")
+		failed.emit("2P NEEDS WEBRTC - OPEN THIS LINK IN CHROME OR SAFARI")
 		return
 	multiplayer.multiplayer_peer = _rtc
 	local_id = 1
 	_wire_peer_signals()
-	status.emit("BUILDING ROOM CODE...")
+	status.emit("OPENING ROOM...")
+	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
 	if _conn.create_offer() != OK:
 		failed.emit("OFFER FAILED")
+
+
+func _join_webrtc() -> void:
+	if room_code.length() < 5:
+		failed.emit("TYPE THE 6-CHARACTER ROOM CODE")
+		return
+	status.emit("LOOKING FOR ROOM %s..." % room_code)
+	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
+	# A room opened seconds ago is still cached, so look back a few minutes and
+	# take the freshest offer for this code.
+	_since = int(Time.get_unix_time_from_system()) - 600
+	_poll_active = true
+	_poll_at = 0.0
 
 
 func _make_conn() -> WebRTCPeerConnection:
@@ -194,14 +257,18 @@ func _on_local_description(type: String, sdp: String) -> void:
 	if _conn == null:
 		return
 	_conn.set_local_description(type, sdp)
+	# Candidates keep trickling after the description is ready, so the blob is
+	# only packed once gathering has had a moment to settle.
 	if type == "offer":
 		_offer_sdp = sdp
-		# Candidates keep trickling in after the description is ready; the code
-		# carries them, so it is only safe to emit once gathering settles.
+		_pub_kind = "offer"
+		_pub_blob = ""
 		_code_at = Time.get_ticks_msec() + int(CODE_DELAY * 1000.0)
-		set_process(true)
 	else:
-		code_ready.emit(_pack_code("answer", sdp))
+		_answer_sdp = sdp
+		_pub_kind = "answer"
+		_pub_blob = ""
+		_code_at = Time.get_ticks_msec() + int(CODE_DELAY * 1000.0)
 
 
 func _on_ice_candidate(media: String, index: int, name: String) -> void:
@@ -209,63 +276,120 @@ func _on_ice_candidate(media: String, index: int, name: String) -> void:
 
 
 func _process(_delta: float) -> void:
-	if _code_at < 0.0:
-		return
-	if Time.get_ticks_msec() < _code_at:
-		return
-	_code_at = -1.0
-	if _offer_sdp != "":
-		code_ready.emit(_pack_code("offer", _offer_sdp))
+	if _code_at >= 0.0 and Time.get_ticks_msec() >= _code_at:
+		_code_at = -1.0
+		if _pub_kind == "offer":
+			_publish("offer", _pack_code("offer", _offer_sdp))
+			status.emit("ROOM %s  ·  WAITING FOR FRIEND" % room_code)
+			_since = int(Time.get_unix_time_from_system()) - 1
+			_poll_active = true
+			_poll_at = 0.0
+		elif _pub_kind == "answer":
+			_publish("answer", _pack_code("answer", _answer_sdp))
+			status.emit("ANSWER SENT  ·  CONNECTING...")
+		_pub_kind = ""
+	_tick_poll()
 
 
-func submit_offer(code: String) -> void:
-	# Client step one: turn the host offer into an answer.
-	var blob: Dictionary = _unpack_code(code)
-	if blob.is_empty() or str(blob.get("t", "")) != "offer":
-		failed.emit("CODE NOT RECOGNISED")
+func _publish(kind: String, blob: String) -> void:
+	if _post == null:
 		return
+	var body: String = kind + "|" + blob
+	var headers: PackedStringArray = PackedStringArray(["Content-Type: text/plain"])
+	var err: int = _post.request(RELAY + "/" + _topic(), headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		failed.emit("RELAY UNREACHABLE (%d)" % err)
+
+
+func _tick_poll() -> void:
+	if not _poll_active:
+		return
+	if int(Time.get_unix_time_from_system()) > _deadline:
+		_poll_active = false
+		failed.emit("NOBODY JOINED - CODE %s EXPIRED" % room_code)
+		return
+	if _poll == null or _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if now < _poll_at:
+		return
+	_poll_at = now + 1.0
+	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
+	if _poll.request(url, PackedStringArray(), HTTPClient.METHOD_GET) != OK:
+		_poll_at = now + 3.0
+
+
+func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code != 200:
+		return
+	var text: String = body.get_string_from_utf8()
+	for line in text.split("\n", false):
+		var parsed: Variant = JSON.parse_string(line)
+		if not parsed is Dictionary:
+			continue
+		var msg: Dictionary = parsed
+		if str(msg.get("event", "")) != "message":
+			continue
+		_since = maxi(_since, int(msg.get("time", _since)))
+		var payload: String = str(msg.get("message", ""))
+		var cut: int = payload.find("|")
+		if cut <= 0:
+			continue
+		var kind: String = payload.substr(0, cut)
+		var blob: Dictionary = _unpack_code(payload.substr(cut + 1))
+		if blob.is_empty():
+			continue
+		if role == "host" and kind == "answer":
+			_accept_answer(blob)
+		elif role == "client" and kind == "offer":
+			_accept_offer(blob)
+
+
+func _accept_offer(blob: Dictionary) -> void:
+	if role != "client" or _conn != null:
+		return
+	_poll_active = false
+	status.emit("ROOM FOUND  ·  BUILDING ANSWER...")
 	_rtc = WebRTCMultiplayerPeer.new()
 	if _rtc.create_client(2) != OK:
-		failed.emit("WEBRTC UNAVAILABLE")
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	_conn = _make_conn()
 	if _conn == null:
-		failed.emit("WEBRTC UNAVAILABLE")
+		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	if _rtc.add_peer(_conn, 1) != OK:
-		failed.emit("WEBRTC PEER REJECTED")
+		failed.emit("2P NEEDS WEBRTC - OPEN THIS LINK IN CHROME OR SAFARI")
 		return
 	multiplayer.multiplayer_peer = _rtc
 	local_id = 2
 	_wire_peer_signals()
-	if _conn.set_remote_description("offer", str(blob["s"])) != OK:
+	if _conn.set_remote_description("offer", str(blob.get("s", ""))) != OK:
 		failed.emit("OFFER APPLY FAILED")
 		return
 	for c in blob.get("c", []):
 		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
-	status.emit("BUILDING ANSWER...")
 
 
-func submit_answer(code: String) -> void:
-	# Host step two: accept the client's answer and finish the handshake.
-	var blob: Dictionary = _unpack_code(code)
-	if blob.is_empty() or str(blob.get("t", "")) != "answer":
-		failed.emit("ANSWER NOT RECOGNISED")
+var _answer_sdp: String = ""
+
+
+func _accept_answer(blob: Dictionary) -> void:
+	if role != "host" or _conn == null or _answer_sent:
 		return
-	if _conn == null:
-		failed.emit("NO ROOM OPEN")
-		return
-	if _conn.set_remote_description("answer", str(blob["s"])) != OK:
+	_answer_sent = true
+	_poll_active = false
+	status.emit("FRIEND FOUND  ·  CONNECTING...")
+	if _conn.set_remote_description("answer", str(blob.get("s", ""))) != OK:
 		failed.emit("ANSWER APPLY FAILED")
 		return
 	for c in blob.get("c", []):
 		_conn.add_ice_candidate(str(c["m"]), int(c["i"]), str(c["n"]))
-	status.emit("CONNECTING...")
 
 
 func _pack_code(kind: String, sdp: String) -> String:
 	# SDP is extremely repetitive, so gzip turns a 4-6 KB blob into a few
-	# hundred bytes before base64: one line of text, not a wall of it.
+	# hundred bytes before base64: small enough for one relay message.
 	var blob: Dictionary = {"t": kind, "s": sdp, "c": _cands}
 	var raw: String = JSON.stringify(blob)
 	var packed: PackedByteArray = raw.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
@@ -279,8 +403,6 @@ func _unpack_code(code: String) -> Dictionary:
 	if not bytes.is_empty():
 		raw = bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()
 	if raw.is_empty():
-		# Older plain-base64 codes still decode, so a room opened before this
-		# build can be joined by a player who just updated.
 		raw = Marshalls.base64_to_utf8(cleaned)
 	var parsed: Variant = JSON.parse_string(raw)
 	if parsed is Dictionary:
