@@ -49,6 +49,17 @@ func _ready() -> void:
 	_request.request_completed.connect(_on_done_response)
 	if not FileAccess.file_exists(LOCAL_PATH):
 		return
+	# A pack cached by an older build is smaller than today's EXPECTED_BYTES and
+	# would mount happily while missing the new models - the catalog would then
+	# list nothing at all. Drop anything that clearly is not the current pack.
+	var cached: int = 0
+	var f: FileAccess = FileAccess.open(LOCAL_PATH, FileAccess.READ)
+	if f != null:
+		cached = f.get_length()
+		f = null
+	if cached < int(EXPECTED_BYTES * 0.8):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(LOCAL_PATH))
+		return
 	if ProjectSettings.load_resource_pack(LOCAL_PATH, true):
 		mounted = ResourceLoader.exists(SAMPLE_PATH)
 		state = "ready" if mounted else "error"
