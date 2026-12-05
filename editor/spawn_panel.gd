@@ -125,19 +125,10 @@ func _store_probe() -> void:
 		base = player.global_position + _list_forward.normalized() * 6.0
 	var offsets: Array = [Vector3(-3.2, 0, 0), Vector3(0.4, 0, 0), Vector3(3.4, 0, 1.2), Vector3(-1.4, 0, 2.6)]
 	var rows: Array = _store_rows()
-	var picks: Array = [0, 1, 6, 7]
-	for i in range(picks.size()):
-		if int(picks[i]) >= rows.size():
-			continue
-		var card: Dictionary = rows[int(picks[i])]
+	for i in range(mini(4, rows.size())):
+		var card: Dictionary = rows[i]
 		var ground: Vector3 = base + (offsets[i] as Vector3)
-		StoreCatalog.request(self, str(card["key"]), str(card["rel"]), str(card["kind"]), bool(card["poster"]), func(node: Node3D) -> void:
-			if node == null:
-				return
-			var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
-			if stage != null and stage.has_method(&"spawn_custom_model"):
-				stage.spawn_custom_model(node, str(card["label"]), ground)
-		)
+		_spawn_store(card, ground)
 
 
 func _active() -> bool:
@@ -272,10 +263,9 @@ func _build_thumbnails_step() -> void:
 	var key: String = str(_thumb_queue.pop_front())
 	if _thumbs.has(key):
 		return
-	if _remote_templates.has(key):
-		# Both the online collection and the store packs land here: a card only
-		# gets a thumbnail once its glb is cached, which is why an untouched
-		# card shows DOWNLOAD instead of a picture.
+	if key.begins_with("web:"):
+		if not _remote_templates.has(key):
+			return
 		var template: Node3D = _remote_templates[key]
 		var bounds: Dictionary = _node_bounds(template)
 		var texture: Texture2D = _render_thumbnail_node(template, bounds["center"], float(bounds["radius"]), Vector3(0.75, 0.35, 1.0))
@@ -283,10 +273,28 @@ func _build_thumbnails_step() -> void:
 			_thumbs[key] = texture
 		return
 	if key.begins_with("store:"):
+		_render_store_thumb(key)
 		return
 	var local_texture: Texture2D = _render_thumbnail(str(key))
 	if local_texture != null:
 		_thumbs[key] = local_texture
+
+
+func _render_store_thumb(key: String) -> void:
+	var card: Dictionary = {}
+	for c in _cards:
+		if str(c.get("key", "")) == key:
+			card = c
+			break
+	if card.is_empty():
+		return
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	if node == null:
+		return
+	var bounds: Dictionary = _node_bounds(node)
+	var texture: Texture2D = _render_thumbnail_node(node, bounds["center"], float(bounds["radius"]), Vector3(0.75, 0.35, 1.0))
+	if texture != null:
+		_thumbs[key] = texture
 
 
 func _render_thumbnail(kind: String) -> Texture2D:
@@ -412,9 +420,6 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		_add_touch = index
 		if _open:
 			_scroll = 0.0
-			# Two small pngs paint every 80s prop; fetch them once with the list.
-			StoreCatalog.prefetch_atlas(self, false)
-			StoreCatalog.prefetch_atlas(self, true)
 			if _web_items.is_empty() and _index_state != "loading":
 				_load_index()
 			_queue_thumbnails()
@@ -559,14 +564,16 @@ func _begin_drag_out(pos: Vector2) -> void:
 		return
 	var ground: Vector3 = _ground_xz(pos)
 	var at: Vector3 = ground if ground != Vector3.INF else _drop_point()
-	if bool(card.get("store", false)):
-		var skey2: String = str(card["key"])
-		if not _remote_templates.has(skey2):
-			_request_store(skey2, str(card["label"]), str(card.get("rel", "")), str(card.get("kind", "")), bool(card.get("poster", false)))
-			_press_touch = -1
-			_place_touch = -1
-			_place_card = {}
+	if str(card.get("res", "")) != "":
+		var stored: Node3D = _spawn_store(card, at)
+		if stored == null:
 			return
+		_place_prop = stored
+		_place_card = card
+		_place_inside = false
+		_place_touch = _press_touch
+		_press_touch = -1
+		return
 	if bool(card.get("web", false)):
 		var wkey: String = str(card["key"])
 		var wlabel: String = str(card["label"])
@@ -685,12 +692,8 @@ func _tap_card(pos: Vector2) -> void:
 			if bool(card.get("tappable", false)):
 				_load_index()
 			return
-		if bool(card.get("store", false)):
-			var skey: String = str(card["key"])
-			if _remote_templates.has(skey):
-				_spawn_web(skey, str(card["label"]))
-			else:
-				_request_store(skey, str(card["label"]), str(card.get("rel", "")), str(card.get("kind", "")), bool(card.get("poster", false)))
+		if str(card.get("res", "")) != "":
+			_spawn_store(card, _drop_point())
 			return
 		if bool(card.get("web", false)):
 			# Online models: a tap only downloads. The model enters the world when
@@ -756,25 +759,33 @@ func _select_new(prop: Node3D) -> void:
 
 
 func _store_rows() -> Array:
-	# Store packs behave exactly like the online collection: the build ships no
-	# model, the first tap streams one glb from the project's own repo and the
-	# card flips to READY. Keeping the same state machine means the drag-out,
-	# thumbnail and spawn paths need no special case.
+	# Store packs ship as res:// resources, so there is no download step: the
+	# card is ready the moment the panel draws.
 	var rows: Array = []
 	var i: int = 0
 	for entry in StoreCatalog.items():
 		rows.append({
 			"key": "store:%d" % i,
 			"label": str(entry["label"]),
-			"rel": str(entry["rel"]),
-			"kind": str(entry["kind"]),
-			"poster": bool(entry.get("poster", false)),
+			"res": str(entry["res"]),
 			"anim": str(entry["anim"]),
-			"web": true,
-			"store": true,
+			"mat": str(entry.get("mat", "")),
+			"web": false,
 		})
 		i += 1
 	return rows
+
+
+func _spawn_store(card: Dictionary, at: Vector3) -> Node3D:
+	var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
+	if stage == null or not stage.has_method(&"spawn_custom_model"):
+		return null
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	if node == null:
+		return null
+	var spawned: Node3D = stage.spawn_custom_model(node, str(card["label"]), Vector3(at.x, 0.0, at.z)) as Node3D
+	_select_new(spawned)
+	return spawned
 
 
 func _spawn(kind: String) -> void:
@@ -782,23 +793,6 @@ func _spawn(kind: String) -> void:
 	if scene == null or not scene.has_method(&"spawn_item"):
 		return
 	_select_new(scene.spawn_item(kind, _drop_point()))
-
-
-# --- store section -----------------------------------------------------------
-
-func _request_store(key: String, label: String, rel: String, kind: String, poster: bool) -> void:
-	if rel == "" or _remote_state.get(key, "idle") == "loading":
-		return
-	_remote_state[key] = "loading"
-	StoreCatalog.request(self, key, rel, kind, poster, func(node: Node3D) -> void:
-		if node == null:
-			_remote_state[key] = "error"
-			return
-		_remote_templates[key] = node
-		_remote_state[key] = "ready"
-		_thumbs.erase(key)
-		_thumb_queue.append(key)
-	)
 
 
 # --- online section ----------------------------------------------------------
