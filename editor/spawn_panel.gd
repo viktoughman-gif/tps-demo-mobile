@@ -28,6 +28,7 @@ var _draw_node: Control = null
 var _thumb_host: Node = null
 var _thumbs: Dictionary = {}
 var _thumb_queue: Array = []
+var _thumb_tries: Dictionary = {}
 
 var _add_rect: Rect2 = Rect2()
 var _skin_rect: Rect2 = Rect2()
@@ -197,11 +198,32 @@ func _layout() -> void:
 	var store_rows: Array = _store_rows()
 	if not store_rows.is_empty():
 		y = _pack_header("ASSET STORE", y, not StorePack.has_pack())
-		y = _pack_rows(store_rows, y, "")
+		# 567 models in one flat list is a wall of cards; the kit is bucketed so
+			# the room shells, the kitchen clutter and the electronics stay apart.
+		var last_group: String = ""
+		var bucket: Array = []
+		for row in store_rows:
+			var group: String = str(row.get("group", "80S PROPS"))
+			if group != last_group:
+				if bucket.size() > 0:
+					y = _pack_rows(bucket, y, "")
+					bucket = []
+				if last_group != "":
+					y = _pack_header(group, y, false)
+				elif group != "ANIMALS":
+					y = _pack_header(group, y, false)
+				last_group = group
+			bucket.append(row)
+		if bucket.size() > 0:
+			y = _pack_rows(bucket, y, "")
 
 	_content_h = y
 	_max_scroll = maxf(0.0, _content_h - _panel_rect.size.y)
 	_scroll = clampf(_scroll, -_max_scroll, 0.0)
+	if OS.has_environment("ADD_SCROLL"):
+		# Screenshot hook (dev only): park the list at a given offset so sections
+		# deep in the catalog can be captured without a touch drag.
+		_scroll = -clampf(float(OS.get_environment("ADD_SCROLL")), 0.0, _max_scroll)
 
 	# Draggable scrollbar: the list is dense, and a thumb is far easier to hit
 	# than fighting for pixels between two cards.
@@ -260,6 +282,10 @@ func _process(_delta: float) -> void:
 	# used to yank the card into the world and kill the scroll, which is exactly
 	# what made the list feel unscrollable. Dragging a card out now needs a real
 	# drag past the panel edge.
+	if OS.has_environment("ADD_OPEN") and _active():
+		# Screenshot hook (dev only): hold the catalog open once the sandbox owns
+		# the screen, so it can be captured without a synthetic tap.
+		_open = true
 	if not _active():
 		_open = false
 		_scroll_drag = -1
@@ -275,7 +301,12 @@ func _process(_delta: float) -> void:
 
 func _build_thumbnails_step() -> void:
 	if _thumb_queue.is_empty():
-		return
+		# Only build what is actually on screen: the store now carries 567
+		# models and rendering every one of them up front would freeze the panel
+		# for minutes. Scrolling fills the rest in as they come into view.
+		_refill_visible_thumbs()
+		if _thumb_queue.is_empty():
+			return
 	var key: String = str(_thumb_queue.pop_front())
 	if _thumbs.has(key):
 		return
@@ -314,8 +345,7 @@ func _render_store_thumb(key: String) -> void:
 			break
 	if card.is_empty():
 		return
-	var entry: Dictionary = _store_entry(str(card.get("label", "")))
-	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(entry.get("mat", "")), entry.get("tint", Color(1, 1, 1)))
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")), card.get("tint", Color(1, 1, 1)))
 	if node == null:
 		return
 	var bounds: Dictionary = _node_bounds(node)
@@ -772,10 +802,27 @@ func _tap_card(pos: Vector2) -> void:
 
 func _queue_thumbnails() -> void:
 	_thumb_queue.clear()
+	_refill_visible_thumbs()
+
+
+func _refill_visible_thumbs() -> void:
+	var top: float = _panel_rect.position.y + _toolbar_h
+	var bottom: float = _panel_rect.end.y
 	for card in _cards:
 		var key: String = str(card["key"])
-		if not _thumbs.has(key):
-			_thumb_queue.append(key)
+		if _thumbs.has(key) or bool(card.get("header", false)):
+			continue
+		var offset: Vector2 = card.get("offset", Vector2.ZERO)
+		var card_top: float = offset.y + _scroll + _panel_rect.position.y
+		var card_bottom: float = card_top + float(card.get("size", Vector2.ZERO).y)
+		if card_bottom < top or card_top > bottom:
+			continue
+		# A card that never resolves (a model missing from the pack) must not be
+		# retried forever, or the queue never drains.
+		if _thumb_tries.has(key):
+			continue
+		_thumb_tries[key] = true
+		_thumb_queue.append(key)
 
 
 func _player() -> Node3D:
@@ -835,6 +882,7 @@ func _store_rows() -> Array:
 			"anim": str(entry["anim"]),
 			"mat": str(entry.get("mat", "")),
 			"tint": entry.get("tint", Color(1, 1, 1)),
+			"group": str(entry.get("group", "ANIMALS")),
 			"web": not ResourceLoader.exists(res),
 			"pack": true,
 		})
@@ -869,8 +917,7 @@ func _spawn_store(card: Dictionary, at: Vector3) -> Node3D:
 	var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
 	if stage == null or not stage.has_method(&"spawn_custom_model"):
 		return null
-	var entry: Dictionary = _store_entry(str(card.get("label", "")))
-	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(entry.get("mat", "")), entry.get("tint", Color(1, 1, 1)))
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")), card.get("tint", Color(1, 1, 1)))
 	if node == null:
 		return null
 	var spawned: Node3D = stage.spawn_custom_model(node, str(card["label"]), Vector3(at.x, 0.0, at.z)) as Node3D

@@ -21,3 +21,6 @@ mono_crash.*.json
 
 # Blender versioning
 *.blend[0-9]*
+
+# Bulk asset kit shipped only inside store.pck (keeps phone pulls light)
+assets/store/the80s_all/

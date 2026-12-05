@@ -23,7 +23,7 @@ const MIRRORS: Array[String] = [
 ]
 const LOCAL_PATH: String = "user://store.pck"
 const SAMPLE_PATH: String = "res://assets/store/animals/kobo_shiba_inu.glb"
-const EXPECTED_BYTES: int = 3005184
+const EXPECTED_BYTES: int = 14456316
 const STALL_MS: int = 10000
 
 var mounted: bool = false

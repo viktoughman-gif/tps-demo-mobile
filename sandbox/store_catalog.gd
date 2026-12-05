@@ -21,46 +21,90 @@ const ANIMALS: Array = [
 	{"label": "BOAR", "file": "kobo_inoshishi_boar.glb", "anim": "Idle"},
 ]
 
-const ATLAS: String = "res://assets/store/the80s/mats/EAThe80_Texture.tres"
-const POSTERS: String = "res://assets/store/the80s/mats/EAThe80_MoviePostersTexture.tres"
+const ATLAS: String = "res://assets/store/the80s_all/Materials/EAThe80_Texture.tres"
+const MESH_DIR: String = "res://assets/store/the80s_all/Meshes/"
 
-# The kit's atlas is mostly empty white: a few props sit on a painted patch, the
-# rest took their colour from the author's prefab materials, and those prefabs are
-# not in the free download. Each prop therefore carries its palette tint here so
-# the furniture reads as 80s beige / red instead of plain white.
-const PROPS: Array = [
-	{"label": "ARMCHAIR", "file": "EAThe80_ArmChair_01a.glb", "mat": ATLAS, "tint": Color(0.74, 0.46, 0.31)},
-	{"label": "SOFA", "file": "EA_Prop_F_Sofa_01a.glb", "mat": ATLAS, "tint": Color(0.82, 0.71, 0.55)},
-	{"label": "LAMP", "file": "EAThe80_Lamp_Red_01a.glb", "mat": ATLAS, "tint": Color(0.86, 0.26, 0.22)},
-	{"label": "RADIO", "file": "EAThe80_Prop_Radio_01a.glb", "mat": ATLAS, "tint": Color(0.84, 0.76, 0.60)},
-	{"label": "CLOCK", "file": "EAThe80_Prop_Clock_01a.glb", "mat": ATLAS, "tint": Color(0.33, 0.34, 0.36)},
-	{"label": "CARPET", "file": "EAThe80_Prop_Carpet_01a.glb", "mat": ATLAS, "tint": Color(0.47, 0.30, 0.38)},
-	{"label": "TABLE", "file": "EAThe80_BedsideTable_01a.glb", "mat": ATLAS, "tint": Color(0.64, 0.45, 0.30)},
-	{"label": "KITCHEN", "file": "EAThe80_KitchenTable.glb", "mat": ATLAS, "tint": Color(0.71, 0.55, 0.38)},
-	{"label": "POSTER", "file": "EAThe80_Posters_02a.glb", "mat": POSTERS, "tint": Color(0.24, 0.26, 0.33)},
-	{"label": "PHONE", "file": "EAThe80_Chatter_Telephone_Toy_01a.glb", "mat": ATLAS, "tint": Color(0.90, 0.86, 0.72)},
+# Every model in the kit paints from one shared 2048x2048 atlas, so each prop
+# only needs the atlas material and its own UVs - no per-prop tint needed any
+# more. The free download has 567 meshes; the old hand-picked list of ten was
+# just the flat files that happened to sit at the zip root.
+const PROPS: Array = []   # filled from MESH_DIR on first use
+
+const GROUPS: Array = [
+	{"name": "80S ROOM KIT", "keys": ["wall", "window", "door", "ceiling", "celin", "floor", "cornice", "skirt", "column", "plank", "detail", "sunshaft"]},
+	{"name": "80S KITCHEN", "keys": ["kitchen", "cup", "bowl", "plate", "bottle", "mixer", "toast", "microwave", "cooker", "coffee", "kettle", "knife", "fork", "spoon", "bread", "cake", "food", "yoghurt", "sink", "pot", "canister", "trash", "salt", "pepper", "mustard", "tea", "tray", "dough", "vase"]},
+	{"name": "80S ELECTRONICS", "keys": ["tv", "radio", "cassette", "headphone", "computer", "console", "screen", "telephone", "phone", "record", "camera", "lamp"]},
+	{"name": "80S FURNITURE", "keys": ["armchair", "sofa", "table", "desk", "bed", "bunk", "cupboard", "wardrobe", "shelf", "chair", "cushion", "rug", "carpet", "clock", "mirror", "stool"]},
 ]
 
 const ANIMAL_DIR: String = "res://assets/store/animals/"
 const PROP_DIR: String = "res://assets/store/the80s/"
 
 
+static var _items_cache: Array = []
+
+
 static func items() -> Array:
+	if not _items_cache.is_empty():
+		return _items_cache
 	var out: Array = []
 	for a in ANIMALS:
 		out.append({
 			"label": str(a["label"]),
 			"res": ANIMAL_DIR + str(a["file"]),
 			"anim": str(a.get("anim", "")),
+			"group": "ANIMALS",
 		})
-	for p in PROPS:
+	for p in _props():
 		out.append({
 			"label": str(p["label"]),
-			"res": PROP_DIR + str(p["file"]),
+			"res": MESH_DIR + str(p["file"]),
 			"anim": "",
-			"mat": str(p.get("mat", "")),
-			"tint": p.get("tint", Color(1, 1, 1)),
+			"mat": ATLAS,
+			"tint": Color(1, 1, 1),
+			"group": str(p["group"]),
 		})
+	_items_cache = out
+	return out
+
+
+static func _group_for(lower_name: String) -> String:
+	for g in GROUPS:
+		for k in g["keys"]:
+			if lower_name.contains(str(k)):
+				return str(g["name"])
+	return "80S PROPS"
+
+
+static func _pretty(file: String) -> String:
+	# EAThe80_ArmChair_01a -> "ArmChair 01a"; EA_Prop_F_Sofa_01a -> "Prop F Sofa 01a".
+	var base: String = file.get_basename()
+	base = base.replace("EAThe80_", "").replace("EA_", "")
+	base = base.replace("_", " ")
+	# "Prop Books 01a" is how the kit names things; the cards are one thumb wide,
+	# so the redundant prefix is dropped and long names are clipped.
+	if base.begins_with("Prop "):
+		base = base.substr(5)
+	if base.length() > 18:
+		base = base.substr(0, 17) + "…"
+	return base
+
+
+static func _props() -> Array:
+	if not PROPS.is_empty():
+		return PROPS
+	var dir: DirAccess = DirAccess.open(MESH_DIR)
+	if dir == null:
+		return PROPS
+	var files: Array = []
+	for f in dir.get_files():
+		if f.ends_with(".glb"):
+			files.append(f)
+	files.sort()
+	var out: Array = []
+	for f in files:
+		var label: String = _pretty(str(f))
+		out.append({"label": label, "file": str(f), "group": _group_for(label.to_lower())})
 	return out
 
 
