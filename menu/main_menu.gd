@@ -12,16 +12,18 @@ const ROLL_SCENE: String = "res://roll/roll.tscn"
 const CHAT_SCENE: String = "res://chat/chat.tscn"
 
 const LoadingOverlay = preload("res://menu/loading_overlay.gd")
+# The switch used to happen after two frames, which on a phone is one blink: the
+# spinner never visibly turned before the heavy instantiate froze the thread.
+const MIN_OVERLAY_TIME: float = 0.75
 
 var _content: VBoxContainer = null
 var _status: Label = null
-var _overlay: Control = null
+var _overlay: Control = null  # borrowed from main; survives the scene swap
 var _pending_path: String = ""
+var _overlay_since: int = 0
 
 
 func _ready() -> void:
-	_overlay = LoadingOverlay.new()
-	add_child(_overlay)
 	var bg: ColorRect = ColorRect.new()
 	bg.color = Color(0.043, 0.055, 0.075)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -120,22 +122,36 @@ func _panel_style(fill: Color, border: Color) -> StyleBoxFlat:
 	return style
 
 
+func _loading() -> Control:
+	if _overlay == null or not _overlay.is_inside_tree():
+		var root: Node = get_parent()
+		if root != null and "loading" in root:
+			_overlay = root.loading
+		if _overlay == null:
+			_overlay = LoadingOverlay.new()
+			add_child(_overlay)
+	return _overlay
+
+
 func _on_level() -> void:
 	_status.text = ""
 	if LevelHost.has_level():
 		_begin_scene(LEVEL_SCENE, "LOADING DEMO LEVEL")
 		return
 	_set_buttons_enabled(false)
-	_overlay.open("DOWNLOADING LEVEL")
+	var ov: Control = _loading()
+	ov.open("DOWNLOADING LEVEL")
 	_overlay.set_note("first run only - cached afterwards")
 	_status.add_theme_color_override("font_color", Color(0.95, 0.72, 0.35))
 	_status.text = "DOWNLOADING LEVEL 0%"
 	var on_progress: Callable = func(ratio: float) -> void:
 		_status.text = "DOWNLOADING LEVEL %d%%" % int(ratio * 100.0)
-		_overlay.set_progress(ratio)
+		if _overlay != null:
+			_overlay.set_progress(ratio)
 	var on_fail: Callable = func(reason: String) -> void:
 		_status.text = reason
-		_overlay.set_note(reason)
+		if _overlay != null:
+			_overlay.set_note(reason)
 		_set_buttons_enabled(true)
 	LevelHost.progress.connect(on_progress, CONNECT_ONE_SHOT)
 	LevelHost.failed.connect(on_fail, CONNECT_ONE_SHOT)
@@ -179,13 +195,24 @@ func _on_chat() -> void:
 # presented.
 func _begin_scene(path: String, label: String) -> void:
 	_set_buttons_enabled(false)
-	_overlay.open(label)
+	var ov: Control = _loading()
+	ov.open(label)
+	_overlay_since = Time.get_ticks_msec()
 	var err: int = ResourceLoader.load_threaded_request(path, "PackedScene", true)
 	if err != OK:
 		replace_main_scene.emit(ResourceLoader.load(path))
 		return
 	_pending_path = path
 	set_process(true)
+
+
+func _hold_overlay() -> void:
+	# Let the wheel turn for a real moment, and make sure the overlay frame is
+	# actually presented before the thread blocks on instantiate.
+	var deadline: int = _overlay_since + int(MIN_OVERLAY_TIME * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
 
 
 func _process(_delta: float) -> void:
@@ -197,17 +224,16 @@ func _process(_delta: float) -> void:
 	if status == ResourceLoader.THREAD_LOAD_LOADED:
 		var scene: PackedScene = ResourceLoader.load_threaded_get(_pending_path) as PackedScene
 		_pending_path = ""
+		if _overlay != null:
+			_overlay.set_note("building scene...")
+		await _hold_overlay()
 		set_process(false)
-		_overlay.set_note("building scene...")
-		# Two frames: one to present the spinner, one to let it animate once, so
-		# the hand-off never looks like a dead screen even on a slow phone.
-		await get_tree().process_frame
-		await get_tree().process_frame
 		replace_main_scene.emit(scene)
 		return
 	_pending_path = ""
 	set_process(false)
-	_overlay.set_note("LOAD FAILED - TAP AGAIN")
+	if _overlay != null:
+		_overlay.set_note("LOAD FAILED - TAP AGAIN")
 	_set_buttons_enabled(true)
 
 

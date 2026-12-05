@@ -1,7 +1,22 @@
 extends Node
 
+# The loading overlay lives here, not in the menu, because it has to survive the
+# moment the menu is torn down: the freeze happens while the next scene is being
+# instantiated and its first frame is drawn. Owned by the menu it would vanish
+# right when it is needed most.
+const LoadingOverlay = preload("res://menu/loading_overlay.gd")
+
+var loading_layer: CanvasLayer = null
+var loading: Control = null
+
 
 func _ready() -> void:
+	loading_layer = CanvasLayer.new()
+	loading_layer.layer = 100
+	loading_layer.name = "LoadingLayer"
+	add_child(loading_layer)
+	loading = LoadingOverlay.new()
+	loading_layer.add_child(loading)
 	multiplayer.server_relay = false
 	if DisplayServer.get_name() == "headless":
 		Engine.max_fps = 60
@@ -30,9 +45,17 @@ func replace_main_scene(resource: PackedScene) -> void:
 func change_scene_to_packed(resource: PackedScene) -> void:
 	var node: Node = resource.instantiate()
 	for child in get_children():
+		if child == loading_layer:
+			continue
 		remove_child(child)
 		child.queue_free()
 	add_child(node)
+	if loading != null and loading.visible:
+		# Keep the wheel over the new scene until it has actually been drawn once,
+		# so the hand-off never flashes an empty frame.
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		loading.close()
 	if node.has_signal(&"quit"):
 		node.quit.connect(go_to_main_menu)
 	if node.has_signal(&"replace_main_scene"):

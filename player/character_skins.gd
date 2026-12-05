@@ -126,7 +126,6 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	var ap: AnimationPlayer = Catalog.find_player(animal)
 	if ap != null:
 		_make_loops(ap)
-		ap.play("Idle", 0.1)
 	var box: AABB = _aabb(animal)
 	var height: float = maxf(box.size.y, 0.001)
 	var holder: Node3D = Node3D.new()
@@ -141,7 +140,9 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 	holder.add_child(spin)
 	spin.add_child(animal)
 	_pet_id = id
-	_pet_clip = "Idle"
+	# Left empty on purpose: the first update_pet() after the body enters the tree
+	# plays the clip, instead of this one claiming Idle was already running.
+	_pet_clip = ""
 
 
 static func _aabb(node: Node3D) -> AABB:
@@ -216,6 +217,10 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 	if clip == _pet_clip:
 		# Same clip: keep the stride in step with the real speed so the feet do
 		# not skate. Walk is authored around a 2 m/s stride, Run around 5.
+		if not ap.is_playing():
+			# First play() ran before the body entered the tree, so nothing was
+			# playing and every later state change short-circuited here. Re-arm.
+			ap.play(clip, 0.1)
 		if clip == "Walk":
 			ap.speed_scale = clampf(speed / 2.0, 0.55, 1.5)
 		elif clip == "Run":
