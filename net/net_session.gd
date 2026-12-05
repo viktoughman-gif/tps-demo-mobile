@@ -63,6 +63,7 @@ var _stage: Node = null
 var _local_player: Node3D = null
 var _puppets: Dictionary = {}
 var _puppet_skin: Dictionary = {}
+var _puppet_state: Dictionary = {}
 var _send_t: float = 0.0
 
 
@@ -81,6 +82,23 @@ func _ready() -> void:
 		start_host.call_deferred(host_mode)
 	if OS.has_environment("NET_JOIN_DEV"):
 		start_join.call_deferred()
+	if OS.has_environment("NET_TEST_MOVE"):
+		# Headless harness: drive one axis so the other peer's puppet can be
+		# checked without a real keyboard.
+		var walk: Timer = Timer.new()
+		walk.wait_time = 4.0
+		walk.one_shot = true
+		walk.timeout.connect(func() -> void:
+			Input.action_press("move_left")
+			var turn: Timer = Timer.new()
+			turn.wait_time = 3.0
+			turn.one_shot = true
+			turn.timeout.connect(func() -> void:
+				Input.action_release("move_left"))
+			add_child(turn)
+			turn.start())
+		add_child(walk)
+		walk.start()
 	if OS.has_environment("NET_DEBUG"):
 		var t: Timer = Timer.new()
 		t.wait_time = 1.0
@@ -419,6 +437,10 @@ func _wire_peer_signals() -> void:
 
 
 func _on_peer_connected(id: int) -> void:
+	# ENet hands each client a random unique id, not 2, so the body and its input
+	# synchronizer must be stamped with the id the session actually reports.
+	if role == "client":
+		local_id = int(multiplayer.get_unique_id())
 	if role == "host":
 		rpc_id(id, "_net_mode", mode_id)
 		joined_flag = true
@@ -436,6 +458,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _net_mode(mode: String) -> void:
+	local_id = int(multiplayer.get_unique_id())
 	mode_id = mode
 	joined_flag = true
 	_strip_sync()
@@ -513,7 +536,22 @@ func _process_state(delta: float) -> void:
 		if _local_player == null:
 			return
 	var speed: float = Vector2(_local_player.velocity.x, _local_player.velocity.z).length()
-	rpc("_net_state", local_id, _local_player.global_position, _local_player.rotation.y, speed, _skin_id())
+	# The controller turns PlayerModel, not the root, so the root yaw is always
+	# zero. Reading the model basis is what makes the other player face the way
+	# it is actually walking.
+	var yaw: float = _model_yaw(_local_player)
+	var on_floor: bool = true
+	if _local_player.has_method("is_on_floor"):
+		on_floor = _local_player.call("is_on_floor")
+	rpc("_net_state", local_id, _local_player.global_position, yaw, speed, on_floor, _local_player.velocity.y, _skin_id())
+
+
+func _model_yaw(body: Node3D) -> float:
+	var model: Node3D = body.get_node_or_null("PlayerModel")
+	if model == null:
+		return body.rotation.y
+	var b: Basis = model.global_transform.basis
+	return atan2(b.z.x, b.z.z)
 
 
 func _skin_id() -> String:
@@ -522,17 +560,42 @@ func _skin_id() -> String:
 
 func _physics_process(delta: float) -> void:
 	_process_state(delta)
+	_tick_puppets(delta)
+
+
+func _tick_puppets(delta: float) -> void:
+	# 12 packets a second is not enough to look smooth on its own, so the puppet
+	# glides toward the newest packet instead of snapping to it.
+	if not joined_flag:
+		return
+	var w: float = clampf(delta * 12.0, 0.0, 1.0)
+	for id in _puppets.keys():
+		var body: Node3D = _puppets[id]
+		if not is_instance_valid(body) or not _puppet_state.has(id):
+			continue
+		var st: Dictionary = _puppet_state[id]
+		body.global_position = body.global_position.lerp(st["pos"], w)
+		var model: Node3D = body.get_node_or_null("PlayerModel")
+		if model != null:
+			var q_from: Quaternion = model.transform.basis.get_rotation_quaternion()
+			var q_to: Quaternion = Basis(Vector3.UP, float(st["yaw"])).get_rotation_quaternion()
+			model.transform.basis = Basis(q_from.slerp(q_to, w))
+		_drive_puppet(id, body, float(st["yaw"]), float(st["speed"]), str(st["skin"]), bool(st["floor"]), float(st["vy"]))
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _net_state(id: int, pos: Vector3, yaw: float, speed: float, skin: String) -> void:
+func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String) -> void:
 	if id == local_id:
 		return
 	var body: Node3D = _ensure_puppet(id)
 	if body == null:
 		return
-	body.global_position = pos
-	_drive_puppet(id, body, yaw, speed, skin)
+	_puppet_state[id] = {"pos": pos, "yaw": yaw, "speed": speed, "floor": on_floor, "vy": vy, "skin": skin}
+	if body.global_position.distance_to(pos) > 4.0:
+		body.global_position = pos
+	if _puppet_skin.get(id, "") != skin:
+		_puppet_skin[id] = skin
+		Skins.apply(body, skin)
 
 
 func _ensure_puppet(id: int) -> Node3D:
@@ -542,18 +605,11 @@ func _ensure_puppet(id: int) -> Node3D:
 		return null
 	var body: Node3D = PLAYER_SCENE.instantiate()
 	body.name = "peer_%d" % id
-	# A ghost body: keep the script (its synchronizers reference its properties)
-	# but stop the input loop and the HUD.
-	body.set("player_id", id)
-	for child in body.get_children():
-		# The HUD nodes of a puppet must never draw over the local player's.
-		if child is Control:
-			child.visible = false
-	_mute_sync(body)
-	body.set_physics_process(false)
-	body.set_process(false)
-	body.collision_layer = 0
-	body.collision_mask = 0
+	# A puppet is a body, not a second controller: dropping the script removes
+	# every rpc and HUD it would otherwise fire on node paths this peer does not
+	# have, which is what flooded the session with "node not found" every frame.
+	body.set_script(null)
+	_strip_ghost(body)
 	var cam: Camera3D = body.get_node_or_null("CameraBase/CameraRot/SpringArm3D/Camera3D")
 	if cam != null:
 		cam.current = false
@@ -562,27 +618,35 @@ func _ensure_puppet(id: int) -> Node3D:
 	return body
 
 
-func _drive_puppet(id: int, body: Node3D, yaw: float, speed: float, skin: String) -> void:
-	if _puppet_skin.get(id, "") != skin:
-		_puppet_skin[id] = skin
-		Skins.apply(body, skin)
-	# Our controller turns the PlayerModel, not the root body, and the animal
-	# holder copies that basis. Rotating the root would leave every puppet
-	# facing the same way, which is what it looked like before.
-	var model: Node3D = body.get_node_or_null("PlayerModel")
-	if model != null:
-		model.transform = Transform3D(Basis(Vector3.UP, yaw), Vector3.ZERO)
+func _strip_ghost(node: Node) -> void:
+	# Called before the node enters the tree, so nothing has registered yet.
+	var doomed: Array = []
+	for child in node.get_children():
+		if child is MultiplayerSynchronizer or child is Control or child is CanvasLayer:
+			doomed.append(child)
+			continue
+		_strip_ghost(child)
+	for d in doomed:
+		node.remove_child(d)
+		d.free()
+
+
+func _drive_puppet(_id: int, body: Node3D, _yaw: float, speed: float, skin: String, on_floor: bool = true, vy: float = 0.0) -> void:
 	if skin.begins_with("pet_"):
-		Skins.update_pet(body, speed, true, 0.0)
+		# Real floor/jump state, otherwise the animal only ever idles and walks
+		# and every jump the sender makes is invisible on this side.
+		Skins.update_pet(body, speed, on_floor, vy)
 		return
 	# Robot/blocky bodies follow the stock AnimationTree walk blend space.
 	var tree: AnimationTree = body.get_node_or_null("AnimationTree")
 	if tree == null:
 		return
-	body.set("motion", Vector2(speed, 0.0))
 	tree["parameters/aim/add_amount"] = 0.0
-	tree["parameters/state/transition_request"] = "walk"
-	tree["parameters/walk/blend_position"] = Vector2(clampf(speed, 0.0, 6.0), 0.0)
+	if not on_floor:
+		tree["parameters/state/transition_request"] = "jump_up" if vy > 0.4 else "jump_down"
+	else:
+		tree["parameters/state/transition_request"] = "walk"
+		tree["parameters/walk/blend_position"] = Vector2(clampf(speed, 0.0, 6.0), 0.0)
 
 
 func _drop_puppet(id: int) -> void:
@@ -599,6 +663,7 @@ func _clear_puppets() -> void:
 		_drop_puppet(id)
 	_puppets.clear()
 	_puppet_skin.clear()
+	_puppet_state.clear()
 
 
 func status_text() -> String:

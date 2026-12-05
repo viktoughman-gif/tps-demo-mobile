@@ -141,9 +141,11 @@ func spawn_player() -> void:
 	player.name = "player"
 	player.player_id = Net.local_id
 	player.transform = Transform3D(Basis.IDENTITY, Vector3(0, 2.0, 11))
-	if Net.joined_flag and Net.local_id != 1:
-		player.global_position += Vector3(2.6, 0.3, 0.0)
 	add_child(player)
+	# Offsetting before add_child() reads a global transform on a node outside
+	# the tree, which Godot refuses and leaves both players stacked.
+	if Net.joined_flag and Net.local_id != 1:
+		player.global_position = player.global_position + Vector3(2.6, 0.3, 0.0)
 	Net.register_player(player)
 
 

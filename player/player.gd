@@ -59,6 +59,10 @@ var motion := Vector2()
 @onready var sound_effect_land: AudioStreamPlayer = sound_effects.get_node(^"Land")
 @onready var sound_effect_shoot: AudioStreamPlayer = sound_effects.get_node(^"Shoot")
 
+# Puppets (the other player's body) never read local input, so the controller
+# only drives itself when this flag is on.
+@export var local_control: bool = true
+
 @export var player_id: int = 1:
 	set(value):
 		player_id = value
@@ -218,7 +222,7 @@ func _physics_process(delta: float) -> void:
 	# Animal bodies are not retargeted: their own clips are driven from the
 	# controller's movement state, so a walk cycle always matches the actual speed.
 	Skins.update_pet(self, Vector2(velocity.x, velocity.z).length(), is_on_floor(), velocity.y)
-	if multiplayer.is_server():
+	if local_control:
 		apply_input(delta)
 	else:
 		animate(current_animation, delta)
@@ -256,6 +260,16 @@ func animate(anim: int, _delta: float) -> void:
 		animation_tree["parameters/walk/blend_position"] = Vector2(motion.length(), 0)
 
 
+func _can_rpc() -> bool:
+	# In a 2P session each peer owns its own body under a different node path, so
+	# a sound rpc from the guest lands on a node the host never created. Keep the
+	# sound local instead of spraying "node not found" every jump.
+	var net: Node = get_node_or_null("/root/Net")
+	if net != null and net.has_method("is_multi") and net.is_multi():
+		return false
+	return true
+
+
 func _fp_move_dir() -> Vector3:
 	# Heading from the yaw-only basis: the pitching rig camera points straight down
 	# as soon as you look down, which collapses its flattened Z axis to zero.
@@ -289,7 +303,7 @@ func apply_input(delta: float) -> void:
 	# Jump/in-air logic.
 	airborne_time += delta
 	if is_on_floor():
-		if airborne_time > 0.5:
+		if airborne_time > 0.5 and _can_rpc():
 			land.rpc()
 		airborne_time = 0
 
@@ -301,7 +315,8 @@ func apply_input(delta: float) -> void:
 		on_air = true
 		# Increase airborne time so next frame on_air is still true
 		airborne_time = MIN_AIRBORNE_TIME
-		jump.rpc()
+		if _can_rpc():
+			jump.rpc()
 
 	player_input.jumping = false
 
@@ -520,7 +535,8 @@ func _try_fire() -> void:
 	# If we don't rotate the bullets there is no useful way to control the particles ..
 	bullet.look_at(shoot_origin + shoot_dir)
 	bullet.add_collision_exception_with(self)
-	shoot.rpc()
+	if _can_rpc():
+		shoot.rpc()
 
 
 @rpc("call_local")

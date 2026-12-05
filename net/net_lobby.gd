@@ -243,6 +243,9 @@ func _on_key(text: String) -> void:
 		return
 	_typed += text
 	_refresh_slots()
+	if _typed.length() == 6:
+		# Same as a SMS code: the sixth digit is the trigger, no extra button press.
+		_start_join(_typed)
 
 
 func _refresh_slots() -> void:
@@ -278,6 +281,9 @@ func _on_join() -> void:
 
 
 func _start_join(code: String) -> void:
+	# Lock the pad so a second tap cannot restart the handshake mid flight.
+	_step = "joining"
+	_show()
 	_status.add_theme_color_override("font_color", Color(0.60, 0.67, 0.80))
 	_status.text = "CONNECTING..."
 	Net.start_join(code)

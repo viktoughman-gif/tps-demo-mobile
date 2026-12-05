@@ -141,7 +141,9 @@ static func _pet_path(id: String) -> String:
 
 
 static func _attach_pet(player: Node3D, id: String) -> void:
-	if _pet_id == id and player.get_node_or_null(PET_NODE) != null:
+	# Per body: with two players on screen a global "last skin" made every
+	# rebuild fight the other player's, which showed up as a flickering pet.
+	if str(player.get_meta("pet_skin", "")) == id and player.get_node_or_null(PET_NODE) != null:
 		return
 	_clear_pet(player)
 	var path: String = _pet_path(id)
@@ -186,6 +188,7 @@ static func _attach_pet(player: Node3D, id: String) -> void:
 		holder.add_child(motion)
 		motion.call("bind", skel)
 	_pet_id = id
+	player.set_meta("pet_skin", id)
 	# Left empty on purpose: the first update_pet() after the body enters the tree
 	# plays the clip, instead of this one claiming Idle was already running.
 	_pet_clip = ""
@@ -242,7 +245,7 @@ static func _make_loops(ap: AnimationPlayer) -> void:
 
 
 static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
-	if player == null or _pet_id == "":
+	if player == null:
 		return
 	var holder: Node3D = player.get_node_or_null(PET_NODE) as Node3D
 	if holder == null:
@@ -261,6 +264,8 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 	var ap: AnimationPlayer = Catalog.find_player(animal)
 	if ap == null:
 		return
+	var clip_key: StringName = &"_pet_clip"
+	var cur_clip: String = str(holder.get_meta(clip_key, ""))
 	var clip: String = "Idle"
 	if not on_floor:
 		clip = "Jump_Start" if vy > 0.4 else ("Jump_Air" if vy < -0.4 else "Jump_Air")
@@ -268,7 +273,7 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 		clip = "Run"
 	elif speed > 0.22:
 		clip = "Walk"
-	if clip == _pet_clip:
+	if clip == cur_clip:
 		# Same clip: keep the stride in step with the real speed so the feet do
 		# not skate. Walk is authored around a 2 m/s stride, Run around 5.
 		if not ap.is_playing():
@@ -287,6 +292,7 @@ static func update_pet(player: Node3D, speed: float, on_floor: bool, vy: float) 
 			if ap.has_animation(fallback):
 				clip = fallback
 				break
+	holder.set_meta(clip_key, clip)
 	_pet_clip = clip
 	ap.speed_scale = clampf(speed / (2.0 if clip == "Walk" else 5.0), 0.55, 1.5) if clip in ["Walk", "Run"] else 1.0
 	ap.play(clip, 0.15)
