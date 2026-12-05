@@ -21,17 +21,24 @@ const ANIMALS: Array = [
 	{"label": "BOAR", "file": "kobo_inoshishi_boar.glb", "anim": "Idle"},
 ]
 
+const ATLAS: String = "res://assets/store/the80s/mats/EAThe80_Texture.tres"
+const POSTERS: String = "res://assets/store/the80s/mats/EAThe80_MoviePostersTexture.tres"
+
+# The kit's atlas is mostly empty white: a few props sit on a painted patch, the
+# rest took their colour from the author's prefab materials, and those prefabs are
+# not in the free download. Each prop therefore carries its palette tint here so
+# the furniture reads as 80s beige / red instead of plain white.
 const PROPS: Array = [
-	{"label": "ARMCHAIR", "file": "EAThe80_ArmChair_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "SOFA", "file": "EA_Prop_F_Sofa_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "LAMP", "file": "EAThe80_Lamp_Red_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "RADIO", "file": "EAThe80_Prop_Radio_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "CLOCK", "file": "EAThe80_Prop_Clock_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "CARPET", "file": "EAThe80_Prop_Carpet_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "TABLE", "file": "EAThe80_BedsideTable_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "KITCHEN", "file": "EAThe80_KitchenTable.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
-	{"label": "POSTER", "file": "EAThe80_Posters_02a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_MoviePostersTexture.tres"},
-	{"label": "PHONE", "file": "EAThe80_Chatter_Telephone_Toy_01a.glb", "mat": "res://assets/store/the80s/mats/EAThe80_Texture.tres"},
+	{"label": "ARMCHAIR", "file": "EAThe80_ArmChair_01a.glb", "mat": ATLAS, "tint": Color(0.74, 0.46, 0.31)},
+	{"label": "SOFA", "file": "EA_Prop_F_Sofa_01a.glb", "mat": ATLAS, "tint": Color(0.82, 0.71, 0.55)},
+	{"label": "LAMP", "file": "EAThe80_Lamp_Red_01a.glb", "mat": ATLAS, "tint": Color(0.86, 0.26, 0.22)},
+	{"label": "RADIO", "file": "EAThe80_Prop_Radio_01a.glb", "mat": ATLAS, "tint": Color(0.84, 0.76, 0.60)},
+	{"label": "CLOCK", "file": "EAThe80_Prop_Clock_01a.glb", "mat": ATLAS, "tint": Color(0.33, 0.34, 0.36)},
+	{"label": "CARPET", "file": "EAThe80_Prop_Carpet_01a.glb", "mat": ATLAS, "tint": Color(0.47, 0.30, 0.38)},
+	{"label": "TABLE", "file": "EAThe80_BedsideTable_01a.glb", "mat": ATLAS, "tint": Color(0.64, 0.45, 0.30)},
+	{"label": "KITCHEN", "file": "EAThe80_KitchenTable.glb", "mat": ATLAS, "tint": Color(0.71, 0.55, 0.38)},
+	{"label": "POSTER", "file": "EAThe80_Posters_02a.glb", "mat": POSTERS, "tint": Color(0.24, 0.26, 0.33)},
+	{"label": "PHONE", "file": "EAThe80_Chatter_Telephone_Toy_01a.glb", "mat": ATLAS, "tint": Color(0.90, 0.86, 0.72)},
 ]
 
 const ANIMAL_DIR: String = "res://assets/store/animals/"
@@ -52,6 +59,7 @@ static func items() -> Array:
 			"res": PROP_DIR + str(p["file"]),
 			"anim": "",
 			"mat": str(p.get("mat", "")),
+			"tint": p.get("tint", Color(1, 1, 1)),
 		})
 	return out
 
@@ -61,14 +69,30 @@ static func items() -> Array:
 static var _mat_cache: Dictionary = {}
 
 
-static func _material(path: String) -> Material:
+static func _material(path: String, tint: Color = Color(1, 1, 1)) -> Material:
 	if path == "":
 		return null
-	if _mat_cache.has(path):
-		return _mat_cache[path]
+	var cache_key: String = path + str(tint)
+	if _mat_cache.has(cache_key):
+		return _mat_cache[cache_key]
 	var mat: Material = load(path) as Material
+	if mat is StandardMaterial3D:
+		# The kit's atlas material is authored slightly metallic, which drains
+		# the 80s palette to grey under stage light. Kill the metal and keep the
+		# roughness so the colours come back as painted surfaces.
+		var std: StandardMaterial3D = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+		std.metallic = 0.0
+		std.metallic_specular = 0.2
+		std.roughness = 1.0
+		std.albedo_color = tint
+		if tint != Color(1, 1, 1):
+			# The atlas is close to white wherever these props land, so the tint
+			# alone would still read as plain white under stage light. Drop the
+			# texture for tinted props and let the colour come from the material.
+			std.albedo_texture = null
+		mat = std
 	if mat != null:
-		_mat_cache[path] = mat
+		_mat_cache[cache_key] = mat
 	return mat
 
 
@@ -85,7 +109,7 @@ static func _apply_material(node: Node, mat: Material) -> void:
 		_apply_material(child, mat)
 
 
-static func build(path: String, anim: String, mat_path: String = "") -> Node3D:
+static func build(path: String, anim: String, mat_path: String = "", tint: Color = Color(1, 1, 1)) -> Node3D:
 	if not ResourceLoader.exists(path):
 		return null
 	var ps: PackedScene = load(path) as PackedScene
@@ -94,7 +118,7 @@ static func build(path: String, anim: String, mat_path: String = "") -> Node3D:
 	var node: Node3D = ps.instantiate() as Node3D
 	if node == null:
 		return null
-	_apply_material(node, _material(mat_path))
+	_apply_material(node, _material(mat_path, tint))
 	if anim != "":
 		var ap: AnimationPlayer = find_player(node)
 		if ap != null and ap.has_animation(anim):

@@ -108,6 +108,12 @@ func _ready() -> void:
 		_open = true
 		_scroll = -_max_scroll
 		_queue_thumbnails()
+	if OS.has_environment("ADD_MID"):
+		# Screenshot hook: park the list where the ASSET STORE header sits right
+		# against the scrollbar, which is exactly the overlap being checked.
+		_open = true
+		_scroll = -_max_scroll * 0.55
+		_queue_thumbnails()
 	if OS.has_environment("ADD_OPEN"):
 		# Screenshot hook: show the catalog without a tap on a phone-sized view.
 		_open = true
@@ -119,16 +125,21 @@ func _ready() -> void:
 func _store_probe() -> void:
 	# Screenshot hook: drop one animal and two props in front of the player so
 	# the imported packs can be judged in the real stage lighting.
+	_open = false
 	var player: Node3D = _player()
 	var base: Vector3 = Vector3(0, 0, 4)
 	if player != null:
-		base = player.global_position + _list_forward.normalized() * 6.0
-	var offsets: Array = [Vector3(-3.2, 0, 0), Vector3(0.4, 0, 0), Vector3(3.4, 0, 1.2), Vector3(-1.4, 0, 2.6)]
+		base = player.global_position + _list_forward.normalized() * 4.6
+	# Two animals and four props, so both packs can be judged: rig, textures and
+	# whether the shared atlas lands on every surface.
+	var offsets: Array = [Vector3(-1.9, 0, 0), Vector3(0.1, 0, 0.1), Vector3(-1.6, 0, 2.6), Vector3(0.5, 0, 2.5), Vector3(-4.8, 0, 0), Vector3(3.0, 0, 0)]
 	var rows: Array = _store_rows()
-	for i in range(mini(4, rows.size())):
-		var card: Dictionary = rows[i]
-		var ground: Vector3 = base + (offsets[i] as Vector3)
-		_spawn_store(card, ground)
+	var wanted: Array = [6, 7, 9, 15, 3, 15]
+	for i in range(mini(wanted.size(), rows.size())):
+		var card: Dictionary = rows[int(wanted[i])]
+		if bool(card.get("web", false)):
+			continue
+		_spawn_store(card, base + (offsets[i] as Vector3))
 
 
 func _active() -> bool:
@@ -185,12 +196,6 @@ func _layout() -> void:
 	if not store_rows.is_empty():
 		y = _pack_header("ASSET STORE", y, not StorePack.has_pack())
 		y = _pack_rows(store_rows, y, "")
-		# Cards that cannot resolve mean the pack is not mounted yet: start the
-		# fetch here so the section fills itself in without a tap.
-		for row in store_rows:
-			if bool(row.get("pack", false)) and bool(row.get("web", false)):
-				_ensure_store_pack()
-				break
 
 	_content_h = y
 	_max_scroll = maxf(0.0, _content_h - _panel_rect.size.y)
@@ -208,7 +213,10 @@ func _layout() -> void:
 
 
 func _pack_header(text: String, y: float, tappable: bool) -> float:
-	var width: float = _panel_rect.size.x - _gap * 2.0
+	# Leave room for the scrollbar: the section titles right-align their status
+	# text, and it used to sit underneath the thumb.
+	var bar_reserve: float = 21.0 * _ui_scale()
+	var width: float = _panel_rect.size.x - _gap * 2.0 - bar_reserve
 	_cards.append({
 		"key": "header:" + text,
 		"label": text,
@@ -286,6 +294,16 @@ func _build_thumbnails_step() -> void:
 		_thumbs[key] = local_texture
 
 
+
+
+
+func _store_entry(label: String) -> Dictionary:
+	for e in StoreCatalog.items():
+		if str(e["label"]) == label:
+			return e
+	return {}
+
+
 func _render_store_thumb(key: String) -> void:
 	var card: Dictionary = {}
 	for c in _cards:
@@ -294,7 +312,8 @@ func _render_store_thumb(key: String) -> void:
 			break
 	if card.is_empty():
 		return
-	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	var entry: Dictionary = _store_entry(str(card.get("label", "")))
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(entry.get("mat", "")), entry.get("tint", Color(1, 1, 1)))
 	if node == null:
 		return
 	var bounds: Dictionary = _node_bounds(node)
@@ -323,15 +342,27 @@ func _render_thumbnail_node(visual: Node3D, center: Vector3, radius: float, dir:
 	var stage: Node3D = Node3D.new()
 	viewport.add_child(stage)
 
+	# Ambient fill, not just two directional lights: the store props carry their
+	# colour in a texture atlas, and without ambient their shadow side went flat
+	# grey and the cards read as "no texture at all".
+	var env: WorldEnvironment = WorldEnvironment.new()
+	var environment: Environment = Environment.new()
+	environment.background_mode = Environment.BG_CLEAR_COLOR
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.90, 0.93, 1.0)
+	environment.ambient_light_energy = 0.55
+	env.environment = environment
+	stage.add_child(env)
+
 	var key_light: DirectionalLight3D = DirectionalLight3D.new()
 	key_light.rotation_degrees = Vector3(-42, -40, 0)
-	key_light.light_energy = 1.3
+	key_light.light_energy = 1.15
 	key_light.shadow_enabled = false
 	stage.add_child(key_light)
 
 	var fill_light: DirectionalLight3D = DirectionalLight3D.new()
 	fill_light.rotation_degrees = Vector3(-12, 150, 0)
-	fill_light.light_energy = 0.6
+	fill_light.light_energy = 0.5
 	fill_light.light_color = Color(0.70, 0.80, 1.0)
 	fill_light.shadow_enabled = false
 	stage.add_child(fill_light)
@@ -426,8 +457,6 @@ func _pointer_down(index: int, pos: Vector2) -> void:
 		_add_touch = index
 		if _open:
 			_scroll = 0.0
-			if not StorePack.has_pack() and not StorePack.downloading:
-				_ensure_store_pack()
 			if _web_items.is_empty() and _index_state != "loading":
 				_load_index()
 			_queue_thumbnails()
@@ -703,11 +732,16 @@ func _tap_card(pos: Vector2) -> void:
 			continue
 		if bool(card.get("header", false)):
 			if bool(card.get("tappable", false)):
-				_load_index()
+				if str(card.get("label", "")) == "ASSET STORE":
+					_ensure_store_pack()
+				else:
+					_load_index()
 			return
 		if str(card.get("res", "")) != "":
 			if not ResourceLoader.exists(str(card["res"])):
-				_ensure_store_then(card, _drop_point())
+				# Same rule as the online models: a tap downloads, and the model
+				# lands only after the player taps again on a READY card.
+				_ensure_store_pack()
 				return
 			_spawn_store(card, _drop_point())
 			return
@@ -789,6 +823,7 @@ func _store_rows() -> Array:
 			"res": res,
 			"anim": str(entry["anim"]),
 			"mat": str(entry.get("mat", "")),
+			"tint": entry.get("tint", Color(1, 1, 1)),
 			"web": not ResourceLoader.exists(res),
 			"pack": true,
 		})
@@ -823,7 +858,8 @@ func _spawn_store(card: Dictionary, at: Vector3) -> Node3D:
 	var stage: Node = get_tree().get_first_node_in_group(&"sandbox_scene")
 	if stage == null or not stage.has_method(&"spawn_custom_model"):
 		return null
-	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(card.get("mat", "")))
+	var entry: Dictionary = _store_entry(str(card.get("label", "")))
+	var node: Node3D = StoreCatalog.build(str(card.get("res", "")), str(card.get("anim", "")), str(entry.get("mat", "")), entry.get("tint", Color(1, 1, 1)))
 	if node == null:
 		return null
 	var spawned: Node3D = stage.spawn_custom_model(node, str(card["label"]), Vector3(at.x, 0.0, at.z)) as Node3D
@@ -1120,8 +1156,10 @@ func _on_draw() -> void:
 			if bool(card.get("web", false)):
 				var state: String = str(_remote_state.get(key, "idle"))
 				var hint2: String = "DOWNLOAD"
+				if bool(card.get("pack", false)):
+					state = "loading" if StorePack.downloading else ("error" if StorePack.state == "error" else "idle")
 				if state == "loading":
-					hint2 = "LOADING"
+					hint2 = "LOADING %d%%" % int(StorePack.ratio * 100.0) if bool(card.get("pack", false)) else "LOADING"
 				elif state == "error":
 					hint2 = "RETRY"
 				elif state == "ready":
