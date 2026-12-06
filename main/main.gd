@@ -6,6 +6,9 @@ extends Node
 # right when it is needed most.
 const LoadingOverlay = preload("res://menu/loading_overlay.gd")
 
+const WhereHud = preload("res://ui/where_hud.gd")
+
+var where_layer: CanvasLayer = null
 var loading_layer: CanvasLayer = null
 var loading: Control = null
 
@@ -17,6 +20,12 @@ func _ready() -> void:
 	add_child(loading_layer)
 	loading = LoadingOverlay.new()
 	loading_layer.add_child(loading)
+	# Always-on, above every scene, readable in a phone screenshot.
+	where_layer = CanvasLayer.new()
+	where_layer.layer = 120
+	where_layer.name = "WhereLayer"
+	add_child(where_layer)
+	where_layer.add_child(WhereHud.new())
 	multiplayer.server_relay = false
 	if DisplayServer.get_name() == "headless":
 		Engine.max_fps = 60
