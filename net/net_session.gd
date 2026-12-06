@@ -33,7 +33,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 300
+const ROOM_TTL: int = 200
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -1033,6 +1033,9 @@ func _net_msg(payload: String, t: int = 0) -> void:
 		print("[net] %s saw %s" % [role, payload.substr(0, 24)])
 	if role == "host":
 		if kind == "join":
+			# A knock is proof there is a guest looking for us: renew the advert
+			# so the room cannot age off the board under their nose.
+			_ad_dirty = true
 			var given: String = parts[2] if parts.size() >= 3 else ""
 			if room_password != "" and given != room_password:
 				_publish_raw("deny|" + parts[1])
@@ -1142,9 +1145,11 @@ func _tick_lobby(delta: float) -> void:
 			# both phones share one, so the advert is a lease, not a drumbeat.
 			# Twenty-four seconds: a room shows up on the other phone's board within
 			# one advert, and two phones behind one IP still fit the relay budget.
-			# Safety re-post only if the board entry aged out; normally _ad_dirty
-			# drives it and this never fires inside a session.
-			_heart_at = float(ROOM_TTL) - 20.0
+			# The board entry expires, so the room has to renew its lease or a
+			# room created five minutes ago becomes invisible. One advert covers
+			# every phone that reads the board, and three per five minutes is
+			# nothing like the old twelve-second scan.
+			_heart_at = 90.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
@@ -1214,6 +1219,10 @@ func _lobby_msg(payload: String, t: int) -> void:
 	if parts[0] == "bye" or parts[0] == "dead":
 		_rooms.erase(parts[1])
 		_publish_rooms()
+		# If someone declared our own room dead, we are very much alive: put the
+		# advert back at once instead of waiting out the next lease.
+		if role == "host" and parts[1] == room_code:
+			_ad_dirty = true
 		return
 	if parts[0] != "room" or parts.size() < 3:
 		return
