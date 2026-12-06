@@ -35,6 +35,9 @@ func _report() -> String:
 	var lines: Array[String] = []
 	var scene: Node = get_tree().current_scene
 	lines.append("SCN %s" % (scene.name if scene != null else "?"))
+	var n0: Node = get_node_or_null("/root/Net")
+	if n0 != null:
+		lines.append("BUILD %s" % str(n0.get("BUILD")))
 	var net: Node = get_node_or_null("/root/Net")
 	if net != null:
 		var body: Variant = net.get("_local_player")
@@ -42,7 +45,9 @@ func _report() -> String:
 		if body != null and is_instance_valid(body):
 			var b: Node3D = body
 			body_txt = "%s@(%.1f %.1f %.1f) pid=%d" % [b.name, b.global_position.x, b.global_position.y, b.global_position.z, int(b.get("player_id"))]
-		lines.append("NET id=%d slot=%d %s body=%s" % [int(net.get("local_id")), int(net.get("my_slot")), str(net.get("transport")), body_txt])
+		lines.append("NET id=%d slot=%d %s joined=%s body=%s" % [int(net.get("local_id")), int(net.get("my_slot")), str(net.get("transport")), str(net.get("joined_flag")), body_txt])
+		var stage: Variant = net.get("_stage")
+		lines.append("STAGE %s" % (str(stage.name) if stage != null and is_instance_valid(stage) else "none"))
 	var vp: Viewport = get_viewport()
 	var cam: Camera3D = vp.get_camera_3d()
 	if cam == null:

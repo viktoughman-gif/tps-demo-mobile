@@ -109,6 +109,7 @@ var _local_player: Node3D = null
 # through _ready there is no body and no camera, and the last marker names the
 # step that never finished.
 var boot_log: Array[String] = []
+const BUILD: String = "watchdog-1"
 
 func boot(step: String) -> void:
 	boot_log.append(step)
@@ -863,9 +864,79 @@ func _process(delta: float) -> void:
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
 	_tick_peer_watch()
+	_tick_body_watch()
 	if role == "client" and joined_flag and _peer_seen_at > 0 and not _host_gone_flag:
 		if Time.get_ticks_msec() - _peer_seen_at > 9000:
 			_host_gone()
+
+
+var _body_watch_at: float = 0.0
+var net_cam: Camera3D = null
+
+
+func _tick_body_watch() -> void:
+	# A scene whose own _ready died leaves the peer with no body, and then nothing
+	# exists to move or to hang a camera on - which is exactly what a guest phone
+	# kept reporting while the same build played fine elsewhere. Net runs in every
+	# scene regardless, so it builds the missing body itself after a short grace.
+	var scene: Node = get_tree().current_scene
+	if scene == null or not (scene.has_node("SpawnedNodes") or scene.has_node("PlayerSpawnpoints")):
+		_body_watch_at = 0.0
+		net_cam = null if net_cam == null or not is_instance_valid(net_cam) else net_cam
+		return
+	if _local_player != null and is_instance_valid(_local_player):
+		_tick_net_cam()
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if _body_watch_at <= 0.0:
+		_body_watch_at = now
+		return
+	if now - _body_watch_at < 3.0:
+		return
+	_build_local_body(scene)
+
+
+func _build_local_body(scene: Node) -> void:
+	var packed: PackedScene = load("res://player/player.tscn") as PackedScene
+	if packed == null:
+		boot("body:no-scene")
+		return
+	var body: CharacterBody3D = packed.instantiate()
+	body.name = str(local_id)
+	body.set("player_id", local_id)
+	var marks: Node = scene.get_node_or_null("PlayerSpawnpoints")
+	var slots: Array = marks.get_children() if marks != null else []
+	var at: int = int(my_slot) if int(my_slot) > 0 else 0
+	if at < slots.size():
+		body.transform = (slots[at] as Node3D).transform
+	var holder: Node = scene.get_node_or_null("SpawnedNodes")
+	if holder == null:
+		holder = scene
+	holder.add_child(body)
+	register_player(body)
+	boot("body:built")
+
+
+func _tick_net_cam() -> void:
+	var scene: Node = get_tree().current_scene
+	if scene == null:
+		return
+	if scene.get_node_or_null("PlayCam") != null:
+		return
+	var rot: Node3D = _local_player.get_node_or_null("CameraBase/CameraRot") as Node3D
+	if rot == null:
+		return
+	if net_cam == null or not is_instance_valid(net_cam):
+		net_cam = Camera3D.new()
+		net_cam.name = "NetCam"
+		net_cam.fov = 78.0
+		net_cam.near = 0.05
+		net_cam.far = 300.0
+		scene.add_child(net_cam)
+		boot("cam:net")
+	net_cam.global_transform = rot.global_transform * Transform3D(Basis(), Vector3(0.0, 0.45, 2.35))
+	if not net_cam.current:
+		net_cam.current = true
 
 
 func _tick_peer_watch() -> void:
