@@ -32,7 +32,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 18
+const ROOM_TTL: int = 40
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -71,6 +71,8 @@ var _post_block_at: float = 0.0   # backoff after a refused publish
 var _post_at: float = 0.0         # when the last publish actually left
 var _join_at: float = 0.0         # guest: when it last asked to join
 var _join_tries: int = 0
+var _join_start: float = 0.0
+var _got_ack: bool = false
 var _poll: HTTPRequest = null
 var _lobby_get: HTTPRequest = null
 var _poll_active: bool = false
@@ -256,6 +258,8 @@ func reset() -> void:
 	_inflight = ""
 	_post_block_at = 0.0
 	_join_at = 0.0
+	_join_start = 0.0
+	_got_ack = false
 	close_signal_line()
 	if _conn != null:
 		_conn.close()
@@ -364,6 +368,8 @@ func _join_webrtc() -> void:
 	_poll_at = 0.0
 	open_signal_line("topic")
 	_join_at = Time.get_ticks_msec() / 1000.0
+	_join_start = _join_at
+	_got_ack = false
 	_publish_raw("join|%s|%s" % [own_tag, join_password])
 
 
@@ -588,6 +594,17 @@ func _rebuild_poll() -> void:
 	_poll_at = Time.get_ticks_msec() / 1000.0 + 0.4
 
 
+func _rebuild_lpost() -> void:
+	if _lpost != null:
+		_lpost.cancel_request()
+		_lpost.queue_free()
+	_lpost = HTTPRequest.new()
+	_lpost.timeout = 7.0
+	_lpost.request_completed.connect(_on_lpost_done)
+	add_child(_lpost)
+	_lpost_issued_at = 0.0
+
+
 func _rebuild_post() -> void:
 	if _post != null:
 		_post.cancel_request()
@@ -695,6 +712,7 @@ func _process(delta: float) -> void:
 	_publish_due()
 	_tick_join_watch()
 	_tick_poll()
+	_tick_lobby_ui()
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
 
@@ -725,13 +743,19 @@ func _tick_join_watch() -> void:
 	if _join_at <= 0.0 or _conn != null or _client_due > 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
-	if _poll_active and now - _join_at > 5.0 and _join_tries < 8:
+	# Graduated knocks. The relay grants sixty publishes per five minutes per
+	# public IP, and both phones sit behind the same one: hammering it every
+	# five seconds spent the whole budget and starved the room adverts, which
+	# is why rooms stopped showing up at all.
+	var gap: float = [5.0, 9.0, 14.0, 22.0, 32.0][mini(_join_tries, 4)]
+	if _poll_active and now - _join_at > gap and _join_tries < 5:
 		_join_tries += 1
 		_join_at = now
 		status.emit("ASKING THE HOST  ·  TRY %d" % (_join_tries + 1))
 		_publish_raw("join|%s|%s" % [own_tag, join_password])
-	if now - _join_at > 90.0 and _join_tries >= 8:
+	if _join_start > 0.0 and now - _join_start > 85.0:
 		_join_at = 0.0
+		_join_start = 0.0
 		_poll_active = false
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
 
@@ -892,6 +916,7 @@ func _net_msg(payload: String, t: int = 0) -> void:
 			if _conn != null and _remote_set:
 				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 		elif kind == "ack":
+			_got_ack = true
 			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
 		elif kind == "busy":
 			_join_at = 0.0
@@ -943,7 +968,7 @@ func scan_rooms(on: bool) -> void:
 		_rooms.clear()
 		_rooms_visible = false
 		return
-	_lobby_since = int(Time.get_unix_time_from_system()) - 40
+	_lobby_since = int(Time.get_unix_time_from_system()) - 10
 	_lobby_at = 0.0
 	open_signal_line("lobby")
 
@@ -955,21 +980,40 @@ func _tick_lobby(delta: float) -> void:
 		if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
 			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "bye|" + _lbye)
 			_lbye = ""
+	if _lpost != null and _lpost.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		if Time.get_ticks_msec() / 1000.0 - _lpost_issued_at > 7.0:
+			_rebuild_lpost()
+			return
 	if role == "host" and room_code != "":
 		_heart_at -= delta
 		if _heart_at <= 0.0:
-			_heart_at = 6.0
+			# The relay allows sixty publishes per five minutes per public IP and
+			# both phones share one, so the advert is a lease, not a drumbeat.
+			_heart_at = 25.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
-			if _outbox.is_empty() and _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED and Time.get_ticks_msec() / 1000.0 - _post_at > 2.0:
+			# The board post has its own request object, so it does not have to wait
+			# for the room outbox: gating it on that meant a host stopped advertising
+			# itself the moment it was busy negotiating.
+			if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+				_lpost_issued_at = Time.get_ticks_msec() / 1000.0
 				_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if _lobby_since == 0:
 		return
 	if _lobby_get == null or _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		if _lobby_get != null and Time.get_ticks_msec() / 1000.0 - _lget_issued_at > 7.0:
+			_lobby_get.cancel_request()
+			_lobby_get.queue_free()
+			_lobby_get = HTTPRequest.new()
+			_lobby_get.timeout = 12.0
+			_lobby_get.request_completed.connect(_on_lobby_done)
+			add_child(_lobby_get)
+			_lobby_at = 0.0
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _lobby_at:
 		return
 	_lobby_at = now + 5.0
+	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
 
@@ -987,6 +1031,21 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 			continue
 		_lobby_since = maxi(_lobby_since, int(msg.get("time", _lobby_since)) + 1)
 		_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+
+
+var _ad_fail_n: int = 0
+
+
+func _on_lpost_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	if code == 200 or code == 201 or code == 204:
+		_ad_fail_n = 0
+		return
+	_ad_fail_n = mini(_ad_fail_n + 1, 5)
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] board post refused %d (%d in a row)" % [code, _ad_fail_n])
+	# Try again soon, with backoff: a dropped ad means the room is invisible
+	# while it still accepts players.
+	_heart_at = minf(_heart_at, minf(1.0 * float(_ad_fail_n), 5.0))
 
 
 func _lobby_msg(payload: String, t: int) -> void:
@@ -1016,6 +1075,21 @@ func _lobby_msg(payload: String, t: int) -> void:
 	_publish_rooms()
 
 
+var _lobby_tick_at: float = 0.0
+var _rooms_sig: String = ""
+
+
+func _tick_lobby_ui() -> void:
+	# Expiry used to run only when a new board message arrived, so once a host
+	# vanished nothing ever removed it: the list showed dead rooms, and tapping
+	# one dropped you into a room whose host no longer existed.
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if now < _lobby_tick_at:
+		return
+	_lobby_tick_at = now + 1.0
+	_publish_rooms()
+
+
 func _publish_rooms() -> void:
 	# Expire whatever stopped advertising, so a host that walked away or lost
 	# signal does not leave a dead entry sitting in the list.
@@ -1027,10 +1101,17 @@ func _publish_rooms() -> void:
 			continue
 		if int(r.get("count", 2)) >= MAX_PLAYERS:
 			continue
-		alive[k] = {"code": r["code"], "mode": r["mode"], "count": r["count"], "locked": r["locked"]}
+		alive[k] = {"code": r["code"], "mode": r["mode"], "count": r["count"],
+			"locked": r["locked"], "t": int(r.get("t", 0))}
+	var sig: String = ""
+	for k in alive.keys():
+		sig += str(alive[k]["code"]) + str(alive[k]["count"]) + ("L" if alive[k]["locked"] else "o") + ";"
 	_rooms = alive
-	if alive.size() > 0 or _rooms_visible:
-		_rooms_visible = alive.size() > 0
+	_rooms_visible = alive.size() > 0
+	# Rebuild the buttons only when the set actually changed, so a tap is never
+	# pulled out from under a finger by a one-second redraw.
+	if sig != _rooms_sig:
+		_rooms_sig = sig
 		rooms_found.emit(alive.values())
 
 
@@ -1045,6 +1126,8 @@ var _ws_open_logged: bool = false
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
+var _lpost_issued_at: float = 0.0
+var _lget_issued_at: float = 0.0
 
 
 # ---------------------------------------------------------------- connections
@@ -1057,6 +1140,7 @@ func _wire_peer_signals() -> void:
 
 
 func _on_peer_connected(id: int) -> void:
+	_heart_at = 0.0
 	# Only a guest may stop listening. Turning the poll off on the host meant that
 	# after the first friend connected, the room was reachable through the live
 	# socket alone - and when that socket went quiet the host went deaf, which is
@@ -1083,6 +1167,7 @@ func _on_peer_connected(id: int) -> void:
 
 
 func _on_peer_disconnected(id: int) -> void:
+	_heart_at = 0.0
 	_peer_slot.erase(id)
 	_drop_puppet(id)
 	if role == "host":

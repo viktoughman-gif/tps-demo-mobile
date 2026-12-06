@@ -215,7 +215,7 @@ func _on_rooms(rooms: Array) -> void:
 		_rooms_box.add_child(b)
 	if rooms.is_empty():
 		var hint: Label = Label.new()
-		hint.text = "NO ROOMS YET - CREATE ONE"
+		hint.text = "NO ROOMS YET  ·  CREATE ONE, OR TAP REFRESH"
 		hint.add_theme_font_size_override("font_size", 18)
 		hint.add_theme_color_override("font_color", Color(0.55, 0.60, 0.70))
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -300,6 +300,7 @@ func _on_status(text: String) -> void:
 
 
 func _on_failed(reason: String) -> void:
+	_show_main()
 	_status.add_theme_color_override("font_color", Color(0.95, 0.55, 0.4))
 	_status.text = reason
 	# Nothing is running any more, so give the player the list back.
