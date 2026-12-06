@@ -255,6 +255,7 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 
 
 func reset() -> void:
+	_host_gone_flag = false
 	if room_code != "" and role == "host":
 		# Tell the board the room is gone instead of letting it rot for the TTL.
 		_lbye = room_code
@@ -767,6 +768,12 @@ func _process(delta: float) -> void:
 	_tick_lobby_ui()
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
+	# A host that closed the tab may never deliver a disconnect: WebRTC does not
+	# always notice. State packets arrive many times a second while the room is
+	# alive, so their absence is a reliable "the host is gone".
+	if role == "client" and joined_flag and _peer_seen_at > 0 and not _host_gone_flag:
+		if Time.get_ticks_msec() - _peer_seen_at > 9000:
+			_host_gone()
 
 
 func _tick_join_watch() -> void:
@@ -1188,6 +1195,10 @@ var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
 var _lpost_issued_at: float = 0.0
 var _lget_issued_at: float = 0.0
+var _host_gone_flag: bool = false
+var solo_note: String = ""
+var solo_note_at: int = 0
+var _peer_seen_at: int = 0
 
 
 # ---------------------------------------------------------------- connections
@@ -1239,8 +1250,30 @@ func _on_peer_disconnected(id: int) -> void:
 				break
 		if _rtc != null:
 			_rtc.remove_peer(id)
+	if role == "client" and id == 1:
+		# The host closed the room. There is nothing left to hand over here: with two
+		# players the survivor is alone anyway, so drop the session cleanly instead of
+		# leaving the client aimed at a room nobody answers - that is what froze it.
+		_host_gone()
+		return
 	if joined_flag:
 		status.emit("PLAYER %d LEFT" % id)
+
+
+func _host_gone() -> void:
+	if _host_gone_flag:
+		return
+	reset()
+	_host_gone_flag = true
+	# Back to a plain local game: offline peer, id 1, and the body re-owned to match,
+	# so the controller keeps its camera and the world stays interactive.
+	local_id = 1
+	joined_flag = false
+	_retarget_local_id()
+	solo_note = "HOST LEFT  ·  PLAYING SOLO"
+	solo_note_at = Time.get_ticks_msec()
+	status.emit(solo_note)
+	_dq(solo_note)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -1273,6 +1306,12 @@ func register_player(player: Node3D) -> void:
 	if player != null and is_instance_valid(player):
 		if int(player.get("player_id")) != local_id:
 			player.set("player_id", local_id)
+		# This body is this peer's own by definition - the caller is the level, which
+		# built it for local_id. Say so instead of letting the controller work it out
+		# from authority numbers that are not final yet.
+		var ctl: Node = player.get_node_or_null("InputSynchronizer")
+		if ctl != null and ctl.has_method("_claim_if_mine"):
+			ctl.call_deferred("_claim_if_mine")
 	_strip_sync()
 
 
@@ -1381,6 +1420,7 @@ func _tick_puppets(delta: float) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String) -> void:
+	_peer_seen_at = Time.get_ticks_msec()
 	if id == local_id:
 		return
 	var body: Node3D = _ensure_puppet(id)

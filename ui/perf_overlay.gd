@@ -54,7 +54,14 @@ func _room_line() -> String:
 	# The host has to be able to read its own room code after it has dropped into
 	# the level, otherwise a locked room is impossible to share.
 	var net: Node = get_node_or_null("/root/Net")
-	if net == null or not bool(net.get("joined_flag")):
+	if net == null:
+		return ""
+	if not bool(net.get("joined_flag")):
+		var note: String = str(net.get("solo_note"))
+		# A host that quits must not leave the other player staring at a room nobody
+		# answers; say so on screen and they simply keep playing.
+		if note != "" and Time.get_ticks_msec() - int(net.get("solo_note_at")) < 20000:
+			return "\n" + note
 		return ""
 	if str(net.get("transport")) != "webrtc":
 		return ""

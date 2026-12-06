@@ -195,6 +195,13 @@ func _claim_if_mine() -> void:
 				int(net.get("local_id")) if net != null else -1])
 		return
 	_owned = true
+	if body is CollisionObject3D:
+		var arm: SpringArm3D = _spring_arm()
+		if arm != null and (body as CollisionObject3D).get_rid().is_valid():
+			# The arm must not collide with the capsule it hangs off. It used to, so
+			# the boom collapsed to zero whenever another body stood next to the
+			# player: the view snapped into the robot's chest.
+			arm.add_excluded_object((body as CollisionObject3D).get_rid())
 	camera_camera.make_current()
 	if OS.has_environment("NET_DEBUG"):
 		print("[cam] claim body=%s auth=%d uniq=%d local=%d cam=%s cur=%s" % [
