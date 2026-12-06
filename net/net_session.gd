@@ -33,7 +33,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 200
+const ROOM_TTL: int = 40
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -255,7 +255,7 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 	own_tag = _new_tag()
 	if is_web():
 		transport = "webrtc"
-		_deferred_join()
+		_join_webrtc()
 	else:
 		transport = "enet"
 		_join_enet()
@@ -412,19 +412,6 @@ func _host_webrtc() -> void:
 	joined.emit()
 	_web_title("ROOM %s P%d" % [room_code, player_count()])
 	status.emit("ROOM %s OPEN - LISTED FOR OTHERS" % room_code)
-
-
-func _deferred_join() -> void:
-	# Leaving and re-joining straight away left the previous peer connection half
-	# torn down; the new one then competed with the corpse and ICE never settled.
-	var wait: float = 0.0
-	if _last_reset_at > 0:
-		wait = clampf(1.4 - float(Time.get_ticks_msec() - _last_reset_at) / 1000.0, 0.0, 1.4)
-	if wait > 0.0:
-		await get_tree().create_timer(wait).timeout
-		if role != "client" or room_code.length() < 6:
-			return
-	_join_webrtc()
 
 
 func _join_webrtc() -> void:
@@ -875,9 +862,6 @@ func _tick_join_watch() -> void:
 		_join_at = 0.0
 		_join_start = 0.0
 		_poll_active = false
-		# Nobody answered after five knocks: retire the entry for everyone instead
-		# of leaving a room on the board that cannot be joined.
-		_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "dead|" + room_code)
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
 
 
@@ -969,19 +953,15 @@ func _tick_poll() -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
 		return
-	var ws_live: bool = (_ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-		and _ws_kind == "topic" and _ws_msgs > 0
-		and Time.get_ticks_msec() - _ws_last_at < 90000)
+	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
 	# An open socket that has never delivered anything is not coverage: knock
 	# answering cannot wait for it. Thirteen seconds is the guarantee, and it
 	# still leaves room for two phones behind one public IP inside the relay's
 	# sixty-requests-per-five-minutes budget.
-	# No polling while the push channel is doing its job; the fallback only runs
-	# when the socket is down, i.e. an observed state rather than a clock.
-	if ws_live:
-		_poll_at = now + 1.0e6
-	else:
-		_poll_at = now + 8.0
+	# Back to the build that connected nine times out of ten: a healthy socket is
+	# trusted, and a socket that is not open gets a four-second read, so a knock
+	# is answered before the guest's patience runs out.
+	_poll_at = now + (30.0 if ws_live else 4.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1149,7 +1129,7 @@ func _tick_lobby(delta: float) -> void:
 			# room created five minutes ago becomes invisible. One advert covers
 			# every phone that reads the board, and three per five minutes is
 			# nothing like the old twelve-second scan.
-			_heart_at = 90.0
+			_heart_at = 25.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
@@ -1173,7 +1153,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (1.0e6 if lob_ws else 8.0)
+	_lobby_at = now + (30.0 if lob_ws else 5.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
