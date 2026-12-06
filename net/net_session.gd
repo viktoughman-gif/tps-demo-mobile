@@ -537,7 +537,10 @@ func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> 
 		(l["cands"] as Array).append({"m": media, "i": index, "n": name})
 		# Before the offer leaves, every candidate is already packed inside it. Posting
 		# them one by one as well is what filled the relay quota and earned refusals.
-		if str(l.get("sdp", "")) != "" and bool(l.get("sent", false)):
+		# Each candidate used to be its own publish. They already travel inside the
+		# offer blob and a repeat offer re-packs all of them, so the extra posts only
+		# shortened the relay budget that the handshake itself depends on.
+		if str(l.get("sdp", "")) != "" and bool(l.get("sent", false)) and bool(l.get("answered", false)):
 			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
 	else:
 		_cands.append({"m": media, "i": index, "n": name})
