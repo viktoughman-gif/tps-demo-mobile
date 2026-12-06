@@ -42,7 +42,7 @@ var relay_i: int = 0
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 180
+const ROOM_TTL: int = 90
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -1245,7 +1245,7 @@ func _tick_lobby(delta: float) -> void:
 			# room created five minutes ago becomes invisible. One advert covers
 			# every phone that reads the board, and three per five minutes is
 			# nothing like the old twelve-second scan.
-			_heart_at = 60.0
+			_heart_at = 20.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
