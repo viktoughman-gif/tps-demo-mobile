@@ -15,6 +15,8 @@ var lightmap_gi: LightmapGI = null
 
 
 func _ready() -> void:
+	if OS.has_environment("NET_DEBUG"):
+		print("[lvl] ready local=%s server=%s" % [str(Net.local_id), str(multiplayer.is_server())])
 	Net.register_stage(self)
 	Settings.apply_graphics_settings(get_window(), world_environment.environment, self)
 
@@ -42,6 +44,8 @@ func _ready() -> void:
 	spawn_points.shuffle()
 	# Only the local body is spawned here; the other player arrives as a Net puppet,
 	# so the stock "spawn every peer" loop would double it.
+	if OS.has_environment("NET_DEBUG"):
+		print("[lvl] spawn points=%d" % spawn_points.size())
 	add_player(Net.local_id, spawn_points.pop_front())
 
 
@@ -123,6 +127,16 @@ func add_player(id: int, spawn_point: Marker3D = null) -> void:
 	player.transform = spawn_point.transform
 	spawned_nodes.add_child(player)
 	Net.register_player(player)
+	if int(id) == int(Net.local_id):
+		# The body owns the view from here on: state it again once the tree has
+		# settled, because a scene camera or a freshly re-instanced body can grab
+		# the viewport in the same frame the body is added.
+		var ctl: Node = player.get_node_or_null("InputSynchronizer")
+		if ctl != null and ctl.has_method("_claim_if_mine"):
+			ctl.call_deferred("_claim_if_mine")
+			await get_tree().process_frame
+			if is_instance_valid(ctl):
+				ctl.call("_claim_if_mine")
 
 
 func _input(input_event: InputEvent) -> void:

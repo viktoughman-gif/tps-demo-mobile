@@ -60,10 +60,25 @@ func _room_line() -> String:
 		return ""
 	var pw: String = str(net.get("room_password"))
 	var sig: String = str(net.call("signal_state"))
-	return "\nROOM %s  %d/%d%s  SIG %s" % [
+	return "\nROOM %s  %d/%d%s  SIG %s%s" % [
 		str(net.get("room_code")), int(net.call("player_count")), 4,
-		"  CODE " + pw if pw != "" else "", sig
+		"  CODE " + pw if pw != "" else "", sig, _cam_line(net)
 	]
+
+
+func _cam_line(net: Node) -> String:
+	# One screenshot answers "who is driving the eyes": the body this peer claims,
+	# whether its camera is the current one, and what the authority says.
+	var body: Node = net.get("_local_player")
+	if body == null or not is_instance_valid(body):
+		return "\nCAM no-body"
+	var ctl: Node = body.get_node_or_null("InputSynchronizer")
+	var cam: Camera3D = ctl.get("camera_camera") if ctl != null else null
+	return "\nCAM %s cur=%d auth=%d me=%d pid=%d" % [
+		str(cam.name) if cam != null else "null",
+		1 if (cam != null and cam.is_current()) else 0,
+		int(body.get_multiplayer_authority()), multiplayer.get_unique_id(),
+		int(body.get("player_id"))]
 
 
 func _anim_line() -> String:

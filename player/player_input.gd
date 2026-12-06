@@ -188,9 +188,20 @@ func _claim_if_mine() -> void:
 		elif net.has_method("is_local_body") and bool(net.call("is_local_body", body)):
 			mine = true
 	if not mine:
+		if OS.has_environment("NET_DEBUG"):
+			print("[cam] skip body=%s auth=%d uniq=%d local=%d" % [
+				str(body.get("player_id")) if body != null else "?",
+				get_multiplayer_authority(), multiplayer.get_unique_id(),
+				int(net.get("local_id")) if net != null else -1])
 		return
 	_owned = true
 	camera_camera.make_current()
+	if OS.has_environment("NET_DEBUG"):
+		print("[cam] claim body=%s auth=%d uniq=%d local=%d cam=%s cur=%s" % [
+			str(body.get("player_id")) if body != null else "?",
+			get_multiplayer_authority(), multiplayer.get_unique_id(),
+			int(net.get("local_id")) if net != null else -1,
+			camera_camera.name, str(camera_camera.is_current())])
 	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	set_process(true)
 	set_process_input(true)
@@ -203,6 +214,11 @@ func _process(delta: float) -> void:
 			if color_rect != null:
 				color_rect.hide()
 			return
+	# Something else in the level can steal the viewport camera (a scene camera
+	# marked current, a re-instanced body). Whoever owns this body reclaims the
+	# view, so in every level the human actually drives their own eyes.
+	if camera_camera != null and not camera_camera.is_current():
+		camera_camera.make_current()
 	_update_recoil(delta)
 	motion = Vector2(
 			Input.get_action_strength(&"move_right") - Input.get_action_strength(&"move_left"),

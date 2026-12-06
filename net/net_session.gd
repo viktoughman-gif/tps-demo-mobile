@@ -1580,30 +1580,45 @@ func send_shot(origin: Vector3, dir: Vector3) -> void:
 	rpc("_net_shot", local_id, origin, dir)
 
 
-@rpc("any_peer", "call_remote", "unreliable")
+@rpc("any_peer", "call_remote", "reliable")
 func _net_shot(id: int, origin: Vector3, dir: Vector3) -> void:
 	if id == local_id or not joined_flag:
 		return
 	if _stage == null or not is_instance_valid(_stage):
 		return
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] shot from %d at %s" % [id, str(origin)])
 	_spawn_ghost(origin, dir)
 
 
 func _spawn_ghost(origin: Vector3, dir: Vector3) -> void:
-	# The bullet scene only simulates on a server, so a remote round would freeze
-	# at the muzzle. A ghost is moved here instead and only draws the tracer.
-	var ghost: Node3D = BULLET_SCENE.instantiate()
-	_stage.add_child(ghost)
-	ghost.global_transform.origin = origin
-	if dir.length() > 0.001:
-		ghost.look_at(origin + dir.normalized())
-	if ghost.has_method("arm"):
-		ghost.call("arm")
-	ghost.set_physics_process(false)
-	var shape: CollisionShape3D = ghost.get_node_or_null("CollisionShape3D")
-	if shape != null:
-		shape.disabled = true
-	_ghosts.append({"node": ghost, "dir": dir.normalized(), "t": 0.0})
+	# The bullet only simulates on the server, so a remote round froze at the muzzle
+	# and nothing visibly travelled - which read as "shots are not synchronised".
+	# A tracer is drawn explicitly instead: a stretched glow that fades in a third
+	# of a second. No physics, no particles, and it cannot end up invisible.
+	var n: Vector3 = dir.normalized() if dir.length() > 0.001 else Vector3(0.0, 0.0, -1.0)
+	if _stage == null or not is_instance_valid(_stage):
+		return
+	var beam: MeshInstance3D = MeshInstance3D.new()
+	var mesh: CylinderMesh = CylinderMesh.new()
+	mesh.top_radius = 0.010
+	mesh.bottom_radius = 0.010
+	mesh.height = 7.0
+	mesh.radial_segments = 4
+	mesh.rings = 1
+	beam.mesh = mesh
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = Color(1.0, 0.88, 0.5, 0.95)
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	beam.material_override = mat
+	_stage.add_child(beam)
+	# A cylinder runs along its local Y, so tilt it onto the shot line and centre it
+	# half a beam length downrange.
+	beam.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, n)), origin + n * 3.5)
+	_ghosts.append({"node": beam, "dir": n, "t": 0.0, "life": 0.30})
 
 
 func _tick_ghosts(delta: float) -> void:
@@ -1614,11 +1629,18 @@ func _tick_ghosts(delta: float) -> void:
 			_ghosts.remove_at(i)
 			continue
 		g["t"] = float(g["t"]) + delta
-		if float(g["t"]) > 4.0:
+		var life: float = float(g.get("life", 4.0))
+		if float(g["t"]) > life:
 			node.queue_free()
 			_ghosts.remove_at(i)
 			continue
-		node.global_transform.origin = node.global_transform.origin + (g["dir"] as Vector3) * 20.0 * delta
+		if node is MeshInstance3D:
+			var mat: StandardMaterial3D = (node as MeshInstance3D).material_override as StandardMaterial3D
+			if mat != null:
+				var k: float = clampf(1.0 - float(g["t"]) / maxf(life, 0.01), 0.0, 1.0)
+				mat.albedo_color.a = 0.95 * k
+		else:
+			node.global_transform.origin = node.global_transform.origin + (g["dir"] as Vector3) * 20.0 * delta
 
 
 func _clear_ghosts() -> void:
