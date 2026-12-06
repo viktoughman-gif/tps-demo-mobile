@@ -29,11 +29,12 @@ const MAX_PLAYERS: int = 4
 const SEND_INTERVAL: float = 0.08
 const PROP_INTERVAL: float = 0.2
 
-const RELAY: String = "https://ntfy.sh"
+const RELAY: String = "https://ntfy.envs.net"
+const RELAY_FALLBACK: String = "https://ntfy.mzte.de"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 720
+const ROOM_TTL: int = 180
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -708,7 +709,7 @@ func _rebuild_post() -> void:
 func _ws_url() -> String:
 	var topic: String = LOBBY_TOPIC if _ws_kind == "lobby" else _topic()
 	var since: int = _lobby_since if _ws_kind == "lobby" else _since
-	return "wss://ntfy.sh/%s/ws?since=%d" % [topic, since]
+	return RELAY.replace("https://", "wss://") + "/%s/ws?since=%d" % [topic, since]
 
 
 func open_signal_line(kind: String) -> void:
@@ -1169,9 +1170,12 @@ func _tick_lobby(delta: float) -> void:
 	# Hosts advertise their open room; guests read the same public board. The relay
 	# is a public web service, so this works over any network, not only one Wi-Fi.
 	if _lbye != "" and Time.get_ticks_msec() >= _lbye_at:
-		if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+		# Send the withdrawal on its own request object: the session outbox may be
+		# torn down by reset() at this very moment, and a bye that never leaves
+		# leaves a room on the board that nobody can join.
+		if _adpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
 			_dq("BYE")
-			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "bye|" + _lbye)
+			_adpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "bye|" + _lbye)
 			_lbye_tries += 1
 			if _lbye_tries >= 3:
 				_lbye = ""
@@ -1197,7 +1201,7 @@ func _tick_lobby(delta: float) -> void:
 			# room created five minutes ago becomes invisible. One advert covers
 			# every phone that reads the board, and three per five minutes is
 			# nothing like the old twelve-second scan.
-			_heart_at = 480.0
+			_heart_at = 60.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
