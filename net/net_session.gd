@@ -33,7 +33,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 200
+const ROOM_TTL: int = 120
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -117,6 +117,8 @@ func _dq(t: String) -> void:
 	# A short trace of the last network steps, drawn on screen: a screenshot then
 	# says whether the knock left, was refused, or was answered - instead of
 	# "it does not work".
+	if _diag_ring.size() > 0 and _diag_ring[_diag_ring.size() - 1] == t:
+		return
 	_diag_ring.append(t)
 	while _diag_ring.size() > 5:
 		_diag_ring.remove_at(0)
@@ -273,6 +275,7 @@ func reset() -> void:
 	if room_code != "" and role == "host":
 		# Tell the board the room is gone instead of letting it rot for the TTL.
 		_lbye = room_code
+		_lbye_tries = 0
 		_lbye_at = Time.get_ticks_msec() + 100.0
 	joined_flag = false
 	local_id = 1
@@ -746,10 +749,11 @@ func _tick_ws() -> void:
 		if _ws_tries < 0:
 			pass
 		_ws_tries = 0
-		if OS.has_environment("NET_DEBUG") and not _ws_open_logged:
+		if not _ws_open_logged:
 			_ws_open_logged = true
-			print("[net] signal line open (%s)" % _ws_kind)
-		_dq("WSO")
+			if OS.has_environment("NET_DEBUG"):
+				print("[net] signal line open (%s)" % _ws_kind)
+			_dq("WSO")
 		while _ws.get_available_packet_count() > 0:
 			var packet: PackedByteArray = _ws.get_packet()
 			var line: String = packet.get_string_from_utf8().strip_edges()
@@ -975,19 +979,14 @@ func _tick_poll() -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
 		return
-	var ws_live: bool = (_ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-		and _ws_kind == "topic" and _ws_msgs > 0
-		and Time.get_ticks_msec() - _ws_last_at < 90000)
-	# An open socket that has never delivered anything is not coverage: knock
-	# answering cannot wait for it. Thirteen seconds is the guarantee, and it
-	# still leaves room for two phones behind one public IP inside the relay's
-	# sixty-requests-per-five-minutes budget.
-	# No polling while the push channel is doing its job; the fallback only runs
-	# when the socket is down, i.e. an observed state rather than a clock.
-	if ws_live:
-		_poll_at = now + 1.0e6
-	else:
-		_poll_at = now + 8.0
+	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN \
+		and _ws_kind == "topic"
+	# A host sitting alone used to read its own room every eight seconds, which
+	# alone burns the relay's sixty-requests-per-five-minutes budget and starves
+	# the advert that makes the room visible. Thirty seconds while the line is
+	# open, ten while it is down: still inside the budget with a guest on the
+	# same public IP, and the knock is answered by the push channel anyway.
+	_poll_at = now + (30.0 if ws_live else 10.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1114,6 +1113,7 @@ func scan_rooms(on: bool) -> void:
 		# died on the doorstep.
 		return
 	if not on:
+		_scanning = false
 		if _ws_kind == "lobby":
 			close_signal_line()
 		_lobby_since = 0
@@ -1122,6 +1122,7 @@ func scan_rooms(on: bool) -> void:
 		return
 	# One advert cycle is twenty-four seconds, so a ten second window refreshed into
 	# an empty board whenever the scan landed between two adverts.
+	_scanning = true
 	_lobby_since = int(Time.get_unix_time_from_system()) - ROOM_TTL
 	_lobby_at = 0.0
 	# A tap on refresh (or walking into the lobby) is an event: read the board
@@ -1136,8 +1137,13 @@ func _tick_lobby(delta: float) -> void:
 	# is a public web service, so this works over any network, not only one Wi-Fi.
 	if _lbye != "" and Time.get_ticks_msec() >= _lbye_at:
 		if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+			_dq("BYE")
 			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "bye|" + _lbye)
-			_lbye = ""
+			_lbye_tries += 1
+			if _lbye_tries >= 3:
+				_lbye = ""
+			else:
+				_lbye_at = Time.get_ticks_msec() + 2500.0
 	if _lpost != null and _lpost.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		if Time.get_ticks_msec() / 1000.0 - _lpost_issued_at > 7.0:
 			_rebuild_lpost()
@@ -1158,15 +1164,25 @@ func _tick_lobby(delta: float) -> void:
 			# room created five minutes ago becomes invisible. One advert covers
 			# every phone that reads the board, and three per five minutes is
 			# nothing like the old twelve-second scan.
-			_heart_at = 90.0
+			_heart_at = 60.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
 			# itself the moment it was busy negotiating.
 			if _adpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
 				_adpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
-	if _lobby_since == 0:
+	if _lobby_since == 0 or not _scanning:
 		return
+	if role != "host":
+		var now_s: int = int(Time.get_unix_time_from_system())
+		var dead: Array = []
+		for k in _rooms.keys():
+			if now_s - int(_rooms[k].get("t", 0)) > ROOM_TTL:
+				dead.append(k)
+		if dead.size() > 0:
+			for k in dead:
+				_rooms.erase(k)
+			_publish_rooms()
 	if _lobby_get == null or _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		if _lobby_get != null and Time.get_ticks_msec() / 1000.0 - _lget_issued_at > 7.0:
 			_lobby_get.cancel_request()
@@ -1222,10 +1238,12 @@ func _on_ad_done(_result: int, code: int, _headers: PackedStringArray, _body: Pa
 		_ad_fail_n = 0
 		return
 	_ad_fail_n = mini(_ad_fail_n + 1, 5)
-	_heart_at = minf(_heart_at, 3.0)
+	var wait: Array = [5.0, 15.0, 45.0, 120.0, 300.0]
+	_heart_at = minf(_heart_at, float(wait[_ad_fail_n - 1]))
 
 
 func _on_lpost_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	_dq("P%d" % code)
 	if code == 200 or code == 201 or code == 204:
 		_ad_fail_n = 0
 		return
@@ -1309,6 +1327,7 @@ func _publish_rooms() -> void:
 
 
 var _rooms_visible: bool = false
+var _scanning: bool = false
 var _rooms: Dictionary = {}      # code -> {code, mode, count, locked, t}
 var _ws: WebSocketPeer = null    # live signal line (wss), replaces slow polling
 var _ws_kind: String = ""         # "topic" or "lobby"
@@ -1320,6 +1339,8 @@ var _ws_last_at: int = 0          # last message seen on the signal line
 var _ws_msgs: int = 0             # messages this socket delivered
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
+var _lbye_tries: int = 0
+var _prune_at: float = 0.0
 var _lbye_at: float = 0.0
 var _lpost_issued_at: float = 0.0
 var _lget_issued_at: float = 0.0
