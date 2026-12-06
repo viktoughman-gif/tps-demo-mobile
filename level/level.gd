@@ -33,7 +33,6 @@ func _ready() -> void:
 	if static_cam != null:
 		static_cam.current = false
 	Net.boot("2 cam")
-	_build_play_cam()
 	randomize()
 	var spawn_points = player_spawn_points.get_children()
 	# "Pick a random marker" put both peers on the same one often enough to matter:
@@ -81,53 +80,12 @@ func _on_joined() -> void:
 			body.global_transform = mark.global_transform
 
 
-# ------------------------------------------------------------------ the eyes
-# The view belongs to the level, not to the body. Carrying the camera on the body
-# through a SpringArm3D meant a guest could end up with the boom collapsed (the
-# arm hits the body it hangs from, or the player standing in the same spawn
-# marker) and the camera sitting inside a robot's chest - the "it looks at the
-# sky and I cannot control it" report. It also let any camera spawned later steal
-# the viewport. This rig follows the local body's head from a fixed offset and
-# takes the view back every frame, so nothing else can hold it.
-var play_cam: Camera3D = null
-
-
-func _build_play_cam() -> void:
-	play_cam = Camera3D.new()
-	play_cam.name = "PlayCam"
-	play_cam.fov = 78.0
-	play_cam.near = 0.05
-	play_cam.far = 300.0
-	add_child(play_cam)
-	play_cam.current = true
-
-
-func local_body() -> Node3D:
-	var b: Variant = Net.get("_local_player")
-	if b != null and is_instance_valid(b):
-		return b as Node3D
-	return spawned_nodes.get_node_or_null(str(Net.local_id)) as Node3D
-
-
-func _process(_delta: float) -> void:
-	if play_cam == null:
-		return
-	var body := local_body()
-	if body == null or not is_instance_valid(body):
-		return
-	var rot := body.get_node_or_null("CameraBase/CameraRot") as Node3D
-	if rot == null:
-		return
-	var body_cam: Camera3D = body.get_node_or_null("CameraBase/CameraRot/SpringArm3D/Camera3D") as Camera3D
-	if body_cam != null and body_cam.current:
-		body_cam.current = false
-	play_cam.global_transform = rot.global_transform * Transform3D(Basis(), Vector3(0.0, 0.45, 2.35))
-	if not play_cam.current:
-		play_cam.current = true
-	if not rot.has_meta("rig_ready"):
-		rot.set_meta("rig_ready", true)
-		if OS.has_environment("NET_DEBUG"):
-			print("[cam] rig mounted body=%d bodypos=%s campos=%s fwd=%s" % [int(body.get("player_id")), str(body.global_position.snapped(Vector3.ONE * 0.1)), str(play_cam.global_position.snapped(Vector3.ONE * 0.1)), str((-play_cam.global_transform.basis.z).snapped(Vector3.ONE * 0.01))])
+# The level does not own the camera. A stand-in rig was added here while the demo
+# level's own script was not running (it shipped inside the downloaded pack), and
+# it kept taking the view back every frame - which is why first person in this
+# level did nothing: the eye camera was current for one frame and the rig stole
+# it back. The body's camera owns the view again, and the static framing camera
+# is switched off once, below.
 
 
 func setup_sdfgi() -> void:

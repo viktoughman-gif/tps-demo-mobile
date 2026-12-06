@@ -224,7 +224,11 @@ func _process(delta: float) -> void:
 	# Something else in the level can steal the viewport camera (a scene camera
 	# marked current, a re-instanced body). Whoever owns this body reclaims the
 	# view, so in every level the human actually drives their own eyes.
-	if camera_camera != null and not camera_camera.is_current():
+	# Only outside first person. This line ran unconditionally, so it took the
+	# viewport back from the first-person camera every frame and the toggle did
+	# nothing at all - it looked like first person was broken in the demo level
+	# only because that is the level people actually play.
+	if not first_person and not _fp_exiting and camera_camera != null and not camera_camera.is_current():
 		camera_camera.make_current()
 	_update_recoil(delta)
 	motion = Vector2(

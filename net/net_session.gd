@@ -895,7 +895,6 @@ func _tick_body_watch() -> void:
 		net_cam = null if net_cam == null or not is_instance_valid(net_cam) else net_cam
 		return
 	if _local_player != null and is_instance_valid(_local_player):
-		_tick_net_cam()
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if _body_watch_at <= 0.0:
@@ -925,28 +924,6 @@ func _build_local_body(scene: Node) -> void:
 	holder.add_child(body)
 	register_player(body)
 	boot("body:built")
-
-
-func _tick_net_cam() -> void:
-	var scene: Node = get_tree().current_scene
-	if scene == null:
-		return
-	if scene.get_node_or_null("PlayCam") != null:
-		return
-	var rot: Node3D = _local_player.get_node_or_null("CameraBase/CameraRot") as Node3D
-	if rot == null:
-		return
-	if net_cam == null or not is_instance_valid(net_cam):
-		net_cam = Camera3D.new()
-		net_cam.name = "NetCam"
-		net_cam.fov = 78.0
-		net_cam.near = 0.05
-		net_cam.far = 300.0
-		scene.add_child(net_cam)
-		boot("cam:net")
-	net_cam.global_transform = rot.global_transform * Transform3D(Basis(), Vector3(0.0, 0.45, 2.35))
-	if not net_cam.current:
-		net_cam.current = true
 
 
 func _tick_peer_watch() -> void:
@@ -1698,12 +1675,23 @@ func _model_yaw(body: Node3D) -> float:
 
 
 func signal_state() -> String:
-	# Readable in a phone screenshot: which pipe is carrying the handshake right now.
+	# Readable in a phone screenshot: the pipe carrying the handshake, and on the
+	# side that is stuck at "connecting" also the ICE state and how many candidates
+	# each peer produced - the pair of numbers that says whether the offer even
+	# carried a reachable address.
+	var rtc: String = ""
+	if role == "host" and _links.size() > 0:
+		var l: Dictionary = _links.values()[0]
+		var c: Variant = l.get("conn")
+		if c is WebRTCPeerConnection:
+			rtc = " h%d/c%d" % [int((c as WebRTCPeerConnection).get_connection_state()), (l.get("cands", []) as Array).size()]
+	elif role == "client" and _conn != null:
+		rtc = " g%d/c%d" % [int(_conn.get_connection_state()), _cands.size()]
 	if _ws == null:
-		return "HTTP"
+		return "HTTP" + rtc
 	var st: int = _ws.get_ready_state()
 	if st == WebSocketPeer.STATE_OPEN:
-		return "LIVE"
+		return "LIVE" + rtc
 	if st == WebSocketPeer.STATE_CONNECTING:
 		return "CONN"
 	return "RETRY"
@@ -2008,6 +1996,19 @@ func _net_shot(id: int, origin: Vector3, dir: Vector3) -> void:
 	if _stage == null or not is_instance_valid(_stage):
 		return
 	_spawn_ghost(origin, dir)
+	# The arm kick is local state, so the other side saw a shot with no recoil.
+	var body: Node = _stage.get_node_or_null(str(id)) if (_stage != null and is_instance_valid(_stage)) else null
+	if body != null:
+		var ctl: Node = body.get_node_or_null("InputSynchronizer")
+		if ctl != null and ctl.has_method("kick_recoil"):
+			ctl.call("kick_recoil")
+	# The shooter's own recoil is local; the other side only saw a tracer and a
+	# static gun arm. Kick the same arm on this peer.
+	var shooter: Node = _stage.get_node_or_null(str(id)) if (_stage != null and is_instance_valid(_stage)) else null
+	if shooter != null:
+		var ctl: Node = shooter.get_node_or_null("InputSynchronizer")
+		if ctl != null and ctl.has_method("kick_recoil"):
+			ctl.call("kick_recoil")
 
 
 func _spawn_ghost(origin: Vector3, dir: Vector3) -> void:
