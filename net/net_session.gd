@@ -1057,7 +1057,7 @@ func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool,
 		body.global_position = pos
 	if _puppet_skin.get(id, "") != skin:
 		_puppet_skin[id] = skin
-		Skins.apply(body, skin)
+		Skins.apply(body, skin, false)
 
 
 func _ensure_puppet(id: int) -> Node3D:
@@ -1071,18 +1071,32 @@ func _ensure_puppet(id: int) -> Node3D:
 	# rpc and HUD it would fire on node paths this peer does not own.
 	body.set_script(null)
 	_strip_ghost(body)
-	var cam: Camera3D = body.get_node_or_null("CameraBase/CameraRot/SpringArm3D/Camera3D")
-	if cam != null:
-		cam.current = false
 	_stage.add_child(body)
 	_puppets[id] = body
 	return body
 
 
+const GHOST_DROP: Array = ["BulletCache", "SoundEffects", "CameraBase", "FireCooldown"]
+
+
 func _strip_ghost(node: Node) -> void:
+	# A puppet only needs the body and its animation tree. Anything that reacts on
+	# its own - the pooled round in BulletCache, muzzle bursts, audio, timers, the
+	# player camera - would fire once the moment the ghost enters the tree. That is
+	# where the stray explosion hanging in the sky came from: BulletCache ran its
+	# own _ready at the world origin.
 	var doomed: Array = []
 	for child in node.get_children():
 		if child is MultiplayerSynchronizer or child is Control or child is CanvasLayer:
+			doomed.append(child)
+			continue
+		if child is GPUParticles3D or child is CPUParticles3D:
+			doomed.append(child)
+			continue
+		if child is AudioStreamPlayer or child is AudioStreamPlayer3D:
+			doomed.append(child)
+			continue
+		if GHOST_DROP.has(str(child.name)):
 			doomed.append(child)
 			continue
 		_strip_ghost(child)

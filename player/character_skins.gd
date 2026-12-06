@@ -73,12 +73,15 @@ const LIMBS: Array = [
 ]
 
 
-static func apply(player: Node3D, id: String = "") -> void:
+static func apply(player: Node3D, id: String = "", remember: bool = true) -> void:
 	if player == null:
 		return
 	if id == "":
 		_load_pref()
-	else:
+	elif remember:
+		# Only the body the player is driving may rewrite the saved choice. A
+		# friend's skin arriving over the network used to overwrite `current`, so
+		# both bodies flipped together the next time anything re-applied the skin.
 		_save_pref(id)
 	var want: String = id if id != "" else current
 	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
@@ -95,7 +98,8 @@ static func apply(player: Node3D, id: String = "") -> void:
 		# there is nothing to draw, but the choice is kept: the panel re-applies
 		# it as soon as the pack reports ready, so picking a pet during the
 		# download still ends with the animal on screen.
-		current = want
+		if remember:
+			current = want
 		return
 	if _pet_path(want) != "":
 		# Animal body: the robot mesh and every dummy shell are hidden and the
@@ -103,13 +107,15 @@ static func apply(player: Node3D, id: String = "") -> void:
 		_set_original_visible(model, false)
 		_clear_dummy(skel)
 		_attach_pet(player, want)
-		current = want
+		if remember:
+			current = want
 		return
 	_clear_pet(player)
 	if STYLES.has(want):
 		_set_original_visible(model, false)
 		_build_dummy(skel, str(want))
-	current = want
+	if remember:
+		current = want
 
 
 static func _load_pref() -> void:

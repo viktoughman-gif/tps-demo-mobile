@@ -25,18 +25,18 @@ func _ready() -> void:
 	else:
 		setup_lightmapgi()
 
+	# The server owns the red robots; every peer owns exactly one body of its own.
+	# Gating the player spawn on is_server() left a WebRTC guest with no body and
+	# therefore no camera at all - it watched the host's puppet and nothing else.
 	if multiplayer.is_server():
-		# Server will spawn the red robots
 		for child in robot_spawn_points.get_children():
 			spawn_robot(child)
-
-		# Then spawn already connected players at random location
-		randomize()
-		var spawn_points = player_spawn_points.get_children()
-		spawn_points.shuffle()
-		# Only the local body is spawned here; the other player arrives as a
-		# Net puppet, so the stock "spawn every peer" loop would double it.
-		add_player(Net.local_id, spawn_points.pop_front())
+	randomize()
+	var spawn_points = player_spawn_points.get_children()
+	spawn_points.shuffle()
+	# Only the local body is spawned here; the other player arrives as a Net puppet,
+	# so the stock "spawn every peer" loop would double it.
+	add_player(Net.local_id, spawn_points.pop_front())
 
 
 func setup_sdfgi() -> void:
