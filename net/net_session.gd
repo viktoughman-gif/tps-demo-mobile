@@ -97,7 +97,7 @@ var _ghosts: Array = []
 
 func _ready() -> void:
 	_post = HTTPRequest.new()
-	_post.timeout = 12.0
+	_post.timeout = 7.0
 	_post.request_completed.connect(_on_post_done)
 	add_child(_post)
 	_poll = HTTPRequest.new()
@@ -414,6 +414,7 @@ func _on_join(tag: String) -> void:
 	if _rtc.add_peer(conn, pid) != OK:
 		return
 	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0, "sent": false}
+	_publish_raw("ack|%s" % tag)
 	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
 	conn.create_offer()
@@ -645,12 +646,12 @@ func _tick_join_watch() -> void:
 	if _join_at <= 0.0 or _conn != null or _client_due > 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
-	if _poll_active and now - _join_at > 5.0 and _join_tries < 5:
+	if _poll_active and now - _join_at > 5.0 and _join_tries < 8:
 		_join_tries += 1
 		_join_at = now
 		status.emit("ASKING THE HOST  ·  TRY %d" % (_join_tries + 1))
 		_publish_raw("join|%s|%s" % [own_tag, join_password])
-	if now - _join_at > 40.0 and _join_tries >= 5:
+	if now - _join_at > 90.0 and _join_tries >= 8:
 		_join_at = 0.0
 		_poll_active = false
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
@@ -707,6 +708,8 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 
 
 func _tick_poll() -> void:
+	if role == "host" and room_code != "" and not _poll_active:
+		_poll_active = true
 	if not _poll_active:
 		return
 
@@ -787,6 +790,8 @@ func _net_msg(payload: String, t: int = 0) -> void:
 		elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
 			if _conn != null and _remote_set:
 				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
+		elif kind == "ack":
+			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
 		elif kind == "deny":
 			_join_at = 0.0
 			_poll_active = false
@@ -947,7 +952,12 @@ func _wire_peer_signals() -> void:
 
 
 func _on_peer_connected(id: int) -> void:
-	_poll_active = false
+	# Only a guest may stop listening. Turning the poll off on the host meant that
+	# after the first friend connected, the room was reachable through the live
+	# socket alone - and when that socket went quiet the host went deaf, which is
+	# exactly the "asking the host, forever" case.
+	if role == "client":
+		_poll_active = false
 	_connect_watch = 0.0
 	if role == "client":
 		local_id = int(multiplayer.get_unique_id())
