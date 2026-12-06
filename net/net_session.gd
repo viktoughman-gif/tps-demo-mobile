@@ -75,6 +75,11 @@ var _poll: HTTPRequest = null
 var _lobby_get: HTTPRequest = null
 var _poll_active: bool = false
 var _poll_at: float = 0.0
+var _poll_issued_at: float = 0.0   # watchdog: when the current GET went out
+var _poll_ok_at: float = 0.0       # watchdog: last 200 from the relay
+var _post_issued_at: float = 0.0
+var _post_ok_at: float = 0.0
+var _refuse_n: int = 0
 var _since: int = 0
 var _deadline: int = 0
 var _lobby_at: float = 0.0
@@ -409,12 +414,23 @@ func _free_id() -> int:
 # --------------------------------------------------------------- host links
 
 func _on_join(tag: String) -> void:
+	# Answer the knock before doing any work: if the handshake below fails, the
+	# guest at least learns the host is alive instead of retrying blind.
+	_publish_raw("ack|%s" % tag)
 	if _links.has(tag):
 		var old: Dictionary = _links[tag]
-		if str(old.get("sdp", "")) != "" and not bool(old.get("answered", false)):
+		var unanswered: bool = not bool(old.get("answered", false))
+		var stale: bool = Time.get_ticks_msec() / 1000.0 - float(old.get("born", 0.0)) > 6.0
+		if unanswered and stale:
+			# Offer went out into the void (dropped publish, or the guest's socket
+			# was asleep). Throw the half-built link away and negotiate afresh.
+			_drop_link(tag)
+		elif str(old.get("sdp", "")) != "" and unanswered:
 			old["sent"] = false
 			old["due"] = Time.get_ticks_msec() + 100.0
-		return
+			return
+		else:
+			return
 	var pid: int = _free_id()
 	if pid < 0:
 		_publish_raw("full|" + tag)
@@ -432,8 +448,8 @@ func _on_join(tag: String) -> void:
 			_publish_raw("busy|" + tag)
 			status.emit("SLOT %d BUSY - ASK AGAIN" % pid)
 			return
-	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0, "sent": false}
-	_publish_raw("ack|%s" % tag)
+	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0,
+		"sent": false, "born": Time.get_ticks_msec() / 1000.0}
 	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
 	conn.create_offer()
@@ -466,7 +482,9 @@ func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> 
 		if l.is_empty():
 			return
 		(l["cands"] as Array).append({"m": media, "i": index, "n": name})
-		if str(l.get("sdp", "")) != "":
+		# Before the offer leaves, every candidate is already packed inside it. Posting
+		# them one by one as well is what filled the relay quota and earned refusals.
+		if str(l.get("sdp", "")) != "" and bool(l.get("sent", false)):
 			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
 	else:
 		_cands.append({"m": media, "i": index, "n": name})
@@ -537,6 +555,10 @@ func _publish_due() -> void:
 			if not bool(w.get("sent", false)) or bool(w.get("answered", false)):
 				continue
 			if int(w.get("knocks", 0)) >= 3:
+				# Nobody answered after three offers: the guest is gone (closed tab,
+				# radio dropped). Holding the link pins one of the four ids forever.
+				if (now / 1000.0) - float(w.get("sent_at", 0.0)) > 20.0:
+					_drop_link(tag)
 				continue
 			if (now / 1000.0) - float(w.get("sent_at", 0.0)) < 5.0:
 				continue
@@ -548,6 +570,33 @@ func _publish_due() -> void:
 			var ans: String = "answer|%s|%s" % [own_tag, _pack({"s": _sdp, "c": _cands})]
 			_publish_raw(ans)
 			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
+
+
+# A browser HTTPRequest that is cancelled or whose tab was frozen can stay
+# "busy" forever: request_completed never fires, so every later call is refused
+# and the room goes silent - the host hears no knock, or answers none. Both
+# requests are therefore recreated from scratch when they stall.
+
+func _rebuild_poll() -> void:
+	if _poll != null:
+		_poll.cancel_request()
+		_poll.queue_free()
+	_poll = HTTPRequest.new()
+	_poll.timeout = 12.0
+	_poll.request_completed.connect(_on_poll_done)
+	add_child(_poll)
+	_poll_at = Time.get_ticks_msec() / 1000.0 + 0.4
+
+
+func _rebuild_post() -> void:
+	if _post != null:
+		_post.cancel_request()
+		_post.queue_free()
+	_post = HTTPRequest.new()
+	_post.timeout = 7.0
+	_post.request_completed.connect(_on_post_done)
+	add_child(_post)
+	_post_at = 0.0
 
 
 # ------------------------------------------------------------ live signal line
@@ -568,6 +617,7 @@ func open_signal_line(kind: String) -> void:
 		_ws = null
 	_ws = WebSocketPeer.new()
 	_ws.connect_to_url(_ws_url(), TLSOptions.client())
+	_ws_issued_at = Time.get_ticks_msec() / 1000.0
 
 
 func close_signal_line() -> void:
@@ -609,6 +659,16 @@ func _tick_ws() -> void:
 			else:
 				_since = maxi(_since, int(msg.get("time", _since)) + 1)
 				_net_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+	elif st == WebSocketPeer.STATE_CONNECTING:
+		# A socket that hangs in CONNECTING never retries by itself.
+		if Time.get_ticks_msec() / 1000.0 - _ws_issued_at > 10.0:
+			_ws_tries += 1
+			_ws_issued_at = Time.get_ticks_msec() / 1000.0
+			var keepk: String = _ws_kind
+			_ws.close()
+			_ws = WebSocketPeer.new()
+			_ws.connect_to_url(_ws_url(), TLSOptions.client())
+			_ws_kind = keepk
 	elif st == WebSocketPeer.STATE_CLOSED:
 		var now: float = Time.get_ticks_msec() / 1000.0
 		if _ws_retry_at <= 0.0:
@@ -698,13 +758,18 @@ func _publish_raw(body: String) -> void:
 func _flush_outbox() -> void:
 	if _outbox.is_empty() or _post == null:
 		return
-	if _post.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+	if _post == null or _post.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		if _post != null and Time.get_ticks_msec() / 1000.0 - _post_issued_at > 7.0:
+			# A publish that never came back used to block the whole outbox, so
+			# acks and offers stopped going out while the room looked alive.
+			_rebuild_post()
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _post_block_at or now - _post_at < 1.1:
 		return
 	_post_at = now
 	var body: String = str(_outbox[0])
+	_post_issued_at = now
 	if _post.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body) == OK:
 		_outbox.remove_at(0)
 		_inflight = body
@@ -716,14 +781,22 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 	# A public relay answers 429 when it thinks we are too eager. Silently dropping
 	# the offer there is what turned into "no answer yet", so put it back in line.
 	if code == 200 or code == 201 or code == 204:
+		_post_ok_at = Time.get_ticks_msec() / 1000.0
+		_refuse_n = 0
 		_inflight = ""
 		return
 	if _inflight != "":
 		_outbox.push_front(_inflight)
 		_inflight = ""
-	_post_block_at = Time.get_ticks_msec() + 1200.0
+	# This used to be written in milliseconds while the throttle compares
+	# seconds, so a single refused publish silenced the room for good: no acks,
+	# no offers, and guests knocked forever. Two phones on one wifi share a
+	# public IP, so the relay refuses them often.
+	_refuse_n = mini(_refuse_n + 1, 6)
+	var wait: float = minf(1.2 * float(_refuse_n), 9.0)
+	_post_block_at = Time.get_ticks_msec() / 1000.0 + wait
 	if OS.has_environment("NET_DEBUG"):
-		print("[net] post refused %d, queued again" % code)
+		print("[net] post refused %d, back off %.1fs (%d in a row)" % [code, wait, _refuse_n])
 
 
 func _tick_poll() -> void:
@@ -736,7 +809,14 @@ func _tick_poll() -> void:
 		_poll_active = false
 		failed.emit("ROOM %s NOT FOUND" % room_code)
 		return
-	if _poll == null or _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+	if _poll == null:
+		_rebuild_poll()
+		return
+	if _poll.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		# Stuck GET: tear the node down rather than waiting for an event that
+		# will never arrive.
+		if Time.get_ticks_msec() / 1000.0 - _poll_issued_at > 7.0:
+			_rebuild_poll()
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
@@ -746,6 +826,7 @@ func _tick_poll() -> void:
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
+	_poll_issued_at = now
 	var err: int = _poll.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
 	if OS.has_environment("NET_DEBUG") and err != OK:
 		print("[net] poll request failed %d" % err)
@@ -754,6 +835,7 @@ func _tick_poll() -> void:
 func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if code != 200:
 		return
+	_poll_ok_at = Time.get_ticks_msec() / 1000.0
 	var text: String = body.get_string_from_utf8()
 	for line in text.split("\n", false):
 		var parsed: Variant = JSON.parse_string(line)
@@ -958,6 +1040,7 @@ var _ws: WebSocketPeer = null    # live signal line (wss), replaces slow polling
 var _ws_kind: String = ""         # "topic" or "lobby"
 var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
+var _ws_issued_at: float = 0.0
 var _ws_open_logged: bool = false
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
