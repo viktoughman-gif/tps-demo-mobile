@@ -29,8 +29,16 @@ const MAX_PLAYERS: int = 4
 const SEND_INTERVAL: float = 0.08
 const PROP_INTERVAL: float = 0.2
 
-const RELAY: String = "https://ntfy.envs.net"
-const RELAY_FALLBACK: String = "https://ntfy.mzte.de"
+# Candidate relays, in the order they are tried. The quota that actually bites
+# is "messages" (250 per twelve hours on ntfy.sh), not the request count, so a
+# relay is kept only while it keeps accepting our posts.
+const RELAYS: PackedStringArray = [
+	"https://ntfy.envs.net",      # 17280 messages / 12h
+	"https://ntfy.mzte.de",       # 1000000 messages / 24h
+	"https://ntfy.sh",            # last resort: 250 messages / 12h
+]
+var RELAY: String = RELAYS[0]
+var relay_i: int = 0
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
@@ -274,6 +282,11 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 
 
 func reset() -> void:
+	if role == "client" and own_tag != "" and room_code.length() >= 6:
+		# Tell the host to release the slot before the connection dies, otherwise a
+		# quick leave-and-rejoin runs into a slot the transport still thinks is busy.
+		if _adpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+			_adpost.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "leave|" + own_tag)
 	_host_gone_flag = false
 	_last_reset_at = Time.get_ticks_msec()
 	if room_code != "" and role == "host":
@@ -706,6 +719,26 @@ func _rebuild_post() -> void:
 
 # ------------------------------------------------------------ live signal line
 
+func relay_switch(reason: String) -> void:
+	# Quota judged insufficient: move to the next candidate and re-establish the
+	# line there. The alternative is sitting on a relay that answers 429 to every
+	# knock for twelve hours.
+	relay_i = (relay_i + 1) % RELAYS.size()
+	RELAY = RELAYS[relay_i]
+	_refuse_n = 0
+	_ad_fail_n = 0
+	var now: int = int(Time.get_unix_time_from_system())
+	_since = now - 90
+	_lobby_since = now - ROOM_TTL if _scanning else 0
+	_dq("RLY%d" % (relay_i + 1))
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] relay -> %s (%s)" % [RELAY, reason])
+	if _ws != null and _ws_kind != "":
+		open_signal_line(_ws_kind)
+	if role == "host" and room_code != "":
+		_ad_dirty = true
+
+
 func _ws_url() -> String:
 	var topic: String = LOBBY_TOPIC if _ws_kind == "lobby" else _topic()
 	var since: int = _lobby_since if _ws_kind == "lobby" else _since
@@ -979,6 +1012,8 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 	# no offers, and guests knocked forever. Two phones on one wifi share a
 	# public IP, so the relay refuses them often.
 	_refuse_n = mini(_refuse_n + 1, 6)
+	if _refuse_n >= 2:
+		relay_switch("post %d" % code)
 	var wait: float = minf(1.2 * float(_refuse_n), 9.0)
 	_post_block_at = Time.get_ticks_msec() / 1000.0 + wait
 	if OS.has_environment("NET_DEBUG"):
@@ -1027,6 +1062,8 @@ func _tick_poll() -> void:
 func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	_dq("G%d" % code)
 	if code != 200:
+		if code == 429:
+			relay_switch("read 429")
 		return
 	_poll_ok_at = Time.get_ticks_msec() / 1000.0
 	var text: String = body.get_string_from_utf8()
@@ -1093,6 +1130,13 @@ func _net_msg(payload: String, t: int = 0) -> void:
 			_ack_at = Time.get_ticks_msec()
 			_dq("ACK")
 			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
+		elif kind == "leave" and parts.size() >= 2:
+			# The guest went home on purpose: free its slot now, so it can walk
+			# straight back in instead of waiting for the silence watchdog.
+			for key in _links.keys():
+				if str(key) == parts[1]:
+					_drop_link(str(key))
+			_ad_dirty = true
 		elif kind == "busy":
 			_join_at = 0.0
 			failed.emit("HOST IS RELEASING A SLOT - TAP THE ROOM AGAIN")
@@ -1275,6 +1319,8 @@ func _on_ad_done(_result: int, code: int, _headers: PackedStringArray, _body: Pa
 		_ad_fail_n = 0
 		return
 	_ad_fail_n = mini(_ad_fail_n + 1, 5)
+	if _ad_fail_n >= 2:
+		relay_switch("board %d" % code)
 	var wait: Array = [5.0, 15.0, 45.0, 120.0, 300.0]
 	_heart_at = minf(_heart_at, float(wait[_ad_fail_n - 1]))
 
