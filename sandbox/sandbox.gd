@@ -227,6 +227,13 @@ func _make_prop(kind: String, at: Vector3, color: Color, label: String, index: i
 
 
 func spawn_item(kind: String, at: Vector3) -> Node3D:
+	var made: Node3D = _spawn_item_local(kind, at)
+	if made != null:
+		Net.note_prop_added(made, kind)
+	return made
+
+
+func _spawn_item_local(kind: String, at: Vector3) -> Node3D:
 	if props_root == null:
 		props_root = Node3D.new()
 		props_root.name = "Props"

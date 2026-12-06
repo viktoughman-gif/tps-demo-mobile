@@ -66,6 +66,12 @@ var motion := Vector2()
 @export var player_id: int = 1:
 	set(value):
 		player_id = value
+		# The whole body has to belong to its own peer. Only the input synchronizer
+		# used to be re-owned, so a guest's controller compared its authority (default
+		# 1) against its unique id (2), decided it was not the driver and never called
+		# make_current(): the camera stayed on the level's static camera and the body
+		# ignored every touch.
+		set_multiplayer_authority(value, true)
 		$InputSynchronizer.set_multiplayer_authority(value)
 
 @export var current_animation := Animations.WALK

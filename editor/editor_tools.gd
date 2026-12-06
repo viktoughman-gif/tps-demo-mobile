@@ -602,6 +602,7 @@ func _on_button(id: String) -> void:
 		var doomed: Node3D = _selected
 		_select(null)
 		if doomed != null and is_instance_valid(doomed):
+			Net.note_prop_removed(doomed)
 			doomed.queue_free()
 		return
 	if id == "move":

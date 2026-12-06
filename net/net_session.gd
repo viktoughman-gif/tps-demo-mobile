@@ -89,6 +89,8 @@ var _puppet_state: Dictionary = {}
 var _send_t: float = 0.0
 var _prop_t: float = 0.0
 var _prop_cache: Dictionary = {}
+var _prop_next: int = 0
+var _remote_spawn: bool = false
 var _prop_seq: Dictionary = {}
 var _ghosts: Array = []
 
@@ -1187,6 +1189,54 @@ func _clear_puppets() -> void:
 
 
 # ----------------------------------------------------------------- prop sync
+
+func note_prop_added(node: Node3D, kind: String) -> void:
+	# Dragged-in props are created at runtime, so they had no net_id and never
+	# travelled: the other player kept seeing an empty spot.
+	if _remote_spawn or not joined_flag or _stage == null or node == null:
+		return
+	if not is_instance_valid(node):
+		return
+	_prop_next += 1
+	var nid: int = 100000 + local_id * 1000 + _prop_next
+	node.set_meta(&"net_id", nid)
+	_prop_cache[nid] = node.global_transform
+	rpc("_net_prop_add", kind, node.global_transform, nid)
+
+
+func note_prop_removed(node: Node3D) -> void:
+	if not joined_flag or node == null or not is_instance_valid(node):
+		return
+	if not node.has_meta(&"net_id"):
+		return
+	var nid: int = int(node.get_meta(&"net_id"))
+	_prop_cache.erase(nid)
+	rpc("_net_prop_remove", nid)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _net_prop_add(kind: String, xf: Transform3D, nid: int) -> void:
+	var stage: Node = _stage
+	if stage == null or not is_instance_valid(stage) or not stage.has_method("spawn_item"):
+		return
+	_remote_spawn = true
+	var made: Node3D = stage.call("spawn_item", kind, xf.origin)
+	_remote_spawn = false
+	if made == null or not is_instance_valid(made):
+		return
+	made.set_meta(&"net_id", nid)
+	made.global_transform = xf
+	_prop_cache[nid] = xf
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _net_prop_remove(nid: int) -> void:
+	_prop_cache.erase(nid)
+	for node in get_tree().get_nodes_in_group(&"editor_prop"):
+		if node.has_meta(&"net_id") and int(node.get_meta(&"net_id")) == nid:
+			node.queue_free()
+			return
+
 
 func _sync_props(delta: float) -> void:
 	# The sandbox editor moves/rotates/scales props locally. Every prop that
