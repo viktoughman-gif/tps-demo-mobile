@@ -1732,6 +1732,7 @@ func _net_damage(target: int, amount: int, by: int) -> void:
 
 func _apply_damage(target: int, amount: int, by: int) -> void:
 	var left: int = int(_hp.get(target, HP_MAX)) - amount
+	boot("hit%d=%d" % [target, maxi(0, left)])
 	_hp[target] = maxi(0, left)
 	_paint_bar(target)
 	if left <= 0:
@@ -1801,6 +1802,9 @@ func _paint_bar(id: int) -> void:
 	if bar == null:
 		return
 	var frac: float = float(_hp.get(id, HP_MAX)) / float(HP_MAX)
+	# Nothing to show until something is lost: a full bar above every robot just
+	# clutters the view.
+	(bar as Node).visible = frac < 0.999
 	(bar as Node3D).scale = Vector3(maxf(0.02, frac), 1.0, 1.0)
 	var mat: StandardMaterial3D = (bar as MeshInstance3D).material_override as StandardMaterial3D
 	if mat != null:
@@ -2079,54 +2083,47 @@ func _net_impact(pos: Vector3) -> void:
 	_spawn_impact_visual(pos)
 
 
-const IMPACT_SCENE_PATH: String = "res://enemies/red_robot/laser/impact_effect/impact_effect.tscn"
+const BULLET_SCENE_PATH: String = "res://player/bullet/bullet.tscn"
 var _impact_pool: Array = []
 
 
 func _spawn_impact_visual(pos: Vector3) -> void:
-	# The demo already has the right burst: five CPU emitters plus the animation that
-	# switches them on. Reusing it keeps the far side looking exactly like the shot,
-	# instead of the stand-in sphere that was only ever a placeholder.
+	# The far side used to get a stand-in burst, which never matched the shot the
+	# player just fired. This replays the round's own explosion instead - same mesh,
+	# same emitters, same light - so both peers see the identical impact.
 	var host: Node = _stage if (_stage != null and is_instance_valid(_stage)) else get_tree().current_scene
 	if host == null:
 		return
-	var node: Node3D = null
+	var side: Node3D = null
 	for candidate in _impact_pool:
-		if is_instance_valid(candidate) and not candidate.visible:
-			node = candidate
+		if is_instance_valid(candidate) and candidate.get_parent() == null:
+			side = candidate
 			break
-	if node == null:
-		var scene: PackedScene = load(IMPACT_SCENE_PATH) as PackedScene
-		if scene == null:
+	if side == null:
+		var packed: PackedScene = load(BULLET_SCENE_PATH) as PackedScene
+		if packed == null:
 			return
-		node = scene.instantiate() as Node3D
-		host.add_child(node)
-		_impact_pool.append(node)
-		if _impact_pool.size() > 4:
+		side = packed.instantiate() as Node3D
+		_impact_pool.append(side)
+		if _impact_pool.size() > 5:
 			var old: Variant = _impact_pool.pop_front()
-			if old != null and is_instance_valid(old):
+			if old != null and is_instance_valid(old) and (old as Node).get_parent() != null:
 				(old as Node).queue_free()
-	node.global_position = pos
-	node.visible = true
-	if node.has_method("start"):
-		node.call("start")
-	_burst_light(node)
-
-
-func _burst_light(node: Node3D) -> void:
-	# The remote burst gets the same warm flash a local hit has, otherwise the far
-	# side reads as a flat sprite with no light in the room.
-	var light: OmniLight3D = node.get_node_or_null("NetFlash") as OmniLight3D
-	if light == null:
-		light = OmniLight3D.new()
-		light.name = "NetFlash"
-		light.omni_range = 7.0
-		light.shadow_enabled = false
-		light.light_color = Color(1.0, 0.82, 0.5)
-		node.add_child(light)
-	light.light_energy = 3.0
-	var tw: Tween = create_tween()
-	tw.tween_property(light, "light_energy", 0.0, 0.22)
+	side.global_position = pos
+	host.add_child(side)
+	side.set("hit", true)
+	side.set("fx_mode", true)
+	side.set("shooter_id", -1)
+	var shape: Node = side.get_node_or_null("CollisionShape3D")
+	if shape != null:
+		(shape as CollisionShape3D).disabled = true
+	side.set_physics_process(false)
+	if side.has_method("explode"):
+		side.call("explode")
+	get_tree().create_timer(1.6).timeout.connect(func() -> void:
+		if is_instance_valid(side) and side.get_parent() != null:
+			side.get_parent().remove_child(side)
+	)
 
 
 func _spawn_impact_placeholder(pos: Vector3) -> void:

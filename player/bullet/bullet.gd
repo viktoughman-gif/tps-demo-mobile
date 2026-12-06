@@ -11,6 +11,7 @@ const MAX_POOL: int = 6
 
 var time_alive: float = 5.0
 var shooter_id: int = 0
+var fx_mode: bool = false
 var hit: bool = false
 
 @onready var animation_player: AnimationPlayer = $AnimationPlayer
@@ -95,9 +96,10 @@ func _physics_process(delta: float) -> void:
 @rpc("call_local")
 func explode() -> void:
 	animation_player.play(&"explode")
-	var net: Node = get_tree().get_root().get_node_or_null("Net")
-	if net != null and net.has_method("send_impact"):
-		net.send_impact(global_position)
+	if not fx_mode:
+		var net: Node = get_tree().get_root().get_node_or_null("Net")
+		if net != null and net.has_method("send_impact"):
+			net.send_impact(global_position)
 
 
 func destroy() -> void:
