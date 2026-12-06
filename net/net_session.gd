@@ -25,6 +25,7 @@ const BULLET_SCENE: PackedScene = preload("res://player/bullet/bullet.tscn")
 const Skins: GDScript = preload("res://player/character_skins.gd")
 
 const ENET_PORT: int = 7777
+const HOST_ID: int = 1
 const MAX_PLAYERS: int = 4
 const SEND_INTERVAL: float = 0.08
 const PROP_INTERVAL: float = 0.2
@@ -866,8 +867,17 @@ func _process(delta: float) -> void:
 	_tick_peer_watch()
 	_tick_body_watch()
 	if role == "client" and joined_flag and _peer_seen_at > 0 and not _host_gone_flag:
-		if Time.get_ticks_msec() - _peer_seen_at > 9000:
-			_host_gone()
+		var lag: int = Time.get_ticks_msec() - _peer_seen_at
+		if lag > 9000:
+			if multiplayer.get_peers().has(HOST_ID):
+				# Silence is not absence: the data channel still lists the host, so
+				# this is a stall (a long frame, a backgrounded tab), not a leave.
+				# Declaring it gone flipped the guest into solo mid-match while the
+				# host was still playing.
+				_peer_seen_at = Time.get_ticks_msec()
+				rpc_id(HOST_ID, "_net_ping")
+			elif lag > 24000:
+				_host_gone()
 
 
 var _body_watch_at: float = 0.0
@@ -1922,7 +1932,68 @@ func _net_prop(id: int, xf: Transform3D, seq: int) -> void:
 			return
 
 
+@rpc("any_peer", "call_remote", "unreliable")
+func _net_ping() -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	if from > 0:
+		rpc_id(from, "_net_pong")
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _net_pong() -> void:
+	_peer_seen_at = Time.get_ticks_msec()
+
+
 # --------------------------------------------------------------- shot tracers
+
+func send_impact(pos: Vector3) -> void:
+	if not joined_flag:
+		return
+	rpc("_net_impact", pos)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _net_impact(pos: Vector3) -> void:
+	if not joined_flag:
+		return
+	_spawn_impact_visual(pos)
+
+
+func _spawn_impact_visual(pos: Vector3) -> void:
+	# The round's own blast only exists on the peer that fired it, so the other side
+	# saw shots that did nothing. A short burst at the hit point is cheap enough to
+	# build at runtime and dies on its own.
+	var host: Node = _stage if (_stage != null and is_instance_valid(_stage)) else get_tree().current_scene
+	if host == null:
+		return
+	var node: MeshInstance3D = MeshInstance3D.new()
+	var shape: SphereMesh = SphereMesh.new()
+	shape.radius = 0.32
+	shape.height = 0.64
+	shape.radial_segments = 8
+	shape.rings = 4
+	node.mesh = shape
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = Color(1.0, 0.88, 0.66, 0.85)
+	node.material_override = mat
+	node.position = pos
+	host.add_child(node)
+	var light: OmniLight3D = OmniLight3D.new()
+	light.light_energy = 2.4
+	light.omni_range = 6.0
+	light.shadow_enabled = false
+	light.light_color = Color(1.0, 0.82, 0.5)
+	node.add_child(light)
+	var tw: Tween = create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(node, "scale", Vector3(3.2, 3.2, 3.2), 0.24)
+	tw.tween_property(mat, "albedo_color", Color(1.0, 0.6, 0.2, 0.0), 0.24)
+	tw.tween_property(light, "light_energy", 0.0, 0.24)
+	tw.chain().tween_callback(node.queue_free)
+
 
 func send_shot(origin: Vector3, dir: Vector3) -> void:
 	if not joined_flag:

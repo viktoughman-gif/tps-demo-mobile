@@ -42,9 +42,13 @@ func _ready() -> void:
 	# Everything the original demo had: the round's own blue OmniLight, the trail,
 	# the six GPU emitters of the blast and the explosion animation. None of it is
 	# muted; the freeze was the arm() null-multiplayer error above, not the light.
-	if not _is_server():
-		set_physics_process(false)
-		collision_shape.disabled = true
+	# A guest is not the server, and the old gate here switched the round's physics
+	# off entirely: the round never travelled, never timed out and never exploded,
+	# so its blast stayed frozen in the air where it was fired. Each peer simulates
+	# the rounds it fired itself; the peers that did not fire see the tracer and the
+	# impact sent over the network instead.
+	set_physics_process(true)
+	collision_shape.disabled = false
 
 
 func arm() -> void:
@@ -60,10 +64,9 @@ func arm() -> void:
 	# flashes in front of the lens during loading; every real shot lights up again.
 	if omni_light != null:
 		omni_light.visible = true
-	var server: bool = _is_server()
-	set_physics_process(server)
+	set_physics_process(true)
 	if collision_shape != null:
-		collision_shape.disabled = not server
+		collision_shape.disabled = false
 
 
 func _physics_process(delta: float) -> void:
@@ -87,11 +90,14 @@ func _physics_process(delta: float) -> void:
 @rpc("call_local")
 func explode() -> void:
 	animation_player.play(&"explode")
+	var net: Node = get_tree().get_root().get_node_or_null("Net")
+	if net != null and net.has_method("send_impact"):
+		net.send_impact(global_position)
 
 
 func destroy() -> void:
-	if not _is_server():
-		return
+	# Pooling used to be server-only, so a guest's finished blast never went away.
+	# It is now local: each peer recycles the rounds it simulated itself.
 	if POOL.size() >= MAX_POOL:
 		queue_free()
 		return
