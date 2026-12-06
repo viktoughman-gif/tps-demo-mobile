@@ -33,7 +33,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 40
+const ROOM_TTL: int = 300
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -103,6 +103,7 @@ var _prop_seq: Dictionary = {}
 var _ghosts: Array = []
 var _diag_ring: PackedStringArray = []
 var _host_gone_flag: bool = false
+var _ad_dirty: bool = false
 var _peer_seen_at: int = 0
 var _peer_state_at: Dictionary = {}
 var _last_reset_at: int = 0
@@ -729,7 +730,7 @@ func _tick_ws() -> void:
 	# host then sits deaf and every guest knocks into a void. A line that was
 	# carrying messages and goes quiet is cycled instead of trusted.
 	if st == WebSocketPeer.STATE_OPEN and _ws_msgs > 0 and _ws_last_at > 0:
-		if Time.get_ticks_msec() - _ws_last_at > 45000:
+		if Time.get_ticks_msec() - _ws_last_at > 120000:
 			_dq("WSQ")
 			_ws_last_at = 0
 			_ws_msgs = 0
@@ -822,7 +823,7 @@ func _tick_peer_watch() -> void:
 		if int(id) == local_id:
 			continue
 		var last: int = int(_peer_state_at[id])
-		if last <= 0 or now - last < 7000:
+		if last <= 0 or now - last < 3000:
 			continue
 		_peer_state_at.erase(id)
 		_peer_seen_at = 0
@@ -874,6 +875,9 @@ func _tick_join_watch() -> void:
 		_join_at = 0.0
 		_join_start = 0.0
 		_poll_active = false
+		# Nobody answered after five knocks: retire the entry for everyone instead
+		# of leaving a room on the board that cannot be joined.
+		_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "dead|" + room_code)
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
 
 
@@ -967,12 +971,17 @@ func _tick_poll() -> void:
 		return
 	var ws_live: bool = (_ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
 		and _ws_kind == "topic" and _ws_msgs > 0
-		and Time.get_ticks_msec() - _ws_last_at < 45000)
+		and Time.get_ticks_msec() - _ws_last_at < 90000)
 	# An open socket that has never delivered anything is not coverage: knock
 	# answering cannot wait for it. Thirteen seconds is the guarantee, and it
 	# still leaves room for two phones behind one public IP inside the relay's
 	# sixty-requests-per-five-minutes budget.
-	_poll_at = now + (30.0 if ws_live else 13.0)
+	# No polling while the push channel is doing its job; the fallback only runs
+	# when the socket is down, i.e. an observed state rather than a clock.
+	if ws_live:
+		_poll_at = now + 1.0e6
+	else:
+		_poll_at = now + 8.0
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1090,6 +1099,11 @@ func _unpack(code: String) -> Dictionary:
 # ------------------------------------------------------------- room discovery
 
 func scan_rooms(on: bool) -> void:
+	if on and _poll_active:
+		# Reading the board must never take the signal line away from a session:
+		# a lobby socket that opened mid-handshake swallowed the offer and the join
+		# died on the doorstep.
+		return
 	if not on:
 		if _ws_kind == "lobby":
 			close_signal_line()
@@ -1097,7 +1111,9 @@ func scan_rooms(on: bool) -> void:
 		_rooms.clear()
 		_rooms_visible = false
 		return
-	_lobby_since = int(Time.get_unix_time_from_system()) - 10
+	# One advert cycle is twenty-four seconds, so a ten second window refreshed into
+	# an empty board whenever the scan landed between two adverts.
+	_lobby_since = int(Time.get_unix_time_from_system()) - ROOM_TTL
 	_lobby_at = 0.0
 	open_signal_line("lobby")
 
@@ -1114,13 +1130,21 @@ func _tick_lobby(delta: float) -> void:
 			_rebuild_lpost()
 			return
 	if role == "host" and room_code != "":
+		# The advert is an event, not a heartbeat: posted when the room opens, again
+		# only when the player count changes, and withdrawn with bye on the way out.
+		# The board keeps it for ROOM_TTL, so nobody has to repeat it on a clock.
+		if _ad_dirty:
+			_ad_dirty = false
+			_heart_at = 0.0
 		_heart_at -= delta
 		if _heart_at <= 0.0:
 			# The relay allows sixty publishes per five minutes per public IP and
 			# both phones share one, so the advert is a lease, not a drumbeat.
 			# Twenty-four seconds: a room shows up on the other phone's board within
 			# one advert, and two phones behind one IP still fit the relay budget.
-			_heart_at = 24.0
+			# Safety re-post only if the board entry aged out; normally _ad_dirty
+			# drives it and this never fires inside a session.
+			_heart_at = float(ROOM_TTL) - 20.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
@@ -1144,7 +1168,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (30.0 if lob_ws else 12.0)
+	_lobby_at = now + (1.0e6 if lob_ws else 8.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1187,7 +1211,7 @@ func _lobby_msg(payload: String, t: int) -> void:
 	var parts: PackedStringArray = payload.split("|")
 	if parts.size() < 2:
 		return
-	if parts[0] == "bye":
+	if parts[0] == "bye" or parts[0] == "dead":
 		_rooms.erase(parts[1])
 		_publish_rooms()
 		return
@@ -1275,6 +1299,7 @@ func _wire_peer_signals() -> void:
 
 func _on_peer_connected(id: int) -> void:
 	_heart_at = 0.0
+	_ad_dirty = true
 	_web_title("ROOM %s P%d  +%d" % [room_code, player_count(), id])
 	# Only a guest may stop listening. Turning the poll off on the host meant that
 	# after the first friend connected, the room was reachable through the live
@@ -1303,6 +1328,7 @@ func _on_peer_connected(id: int) -> void:
 
 func _on_peer_disconnected(id: int) -> void:
 	_heart_at = 0.0
+	_ad_dirty = true
 	_web_title("ROOM %s P%d  -%d" % [room_code, player_count(), id])
 	_peer_slot.erase(id)
 	_drop_puppet(id)
