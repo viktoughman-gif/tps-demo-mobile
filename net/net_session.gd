@@ -104,6 +104,8 @@ var _ghosts: Array = []
 var _diag_ring: PackedStringArray = []
 var _host_gone_flag: bool = false
 var _peer_seen_at: int = 0
+var _peer_state_at: Dictionary = {}
+var _last_reset_at: int = 0
 var solo_note: String = ""
 var solo_note_at: int = 0
 
@@ -252,7 +254,7 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 	own_tag = _new_tag()
 	if is_web():
 		transport = "webrtc"
-		_join_webrtc()
+		_deferred_join()
 	else:
 		transport = "enet"
 		_join_enet()
@@ -260,6 +262,7 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 
 func reset() -> void:
 	_host_gone_flag = false
+	_last_reset_at = Time.get_ticks_msec()
 	if room_code != "" and role == "host":
 		# Tell the board the room is gone instead of letting it rot for the TTL.
 		_lbye = room_code
@@ -283,6 +286,7 @@ func reset() -> void:
 			c.close()
 	_links.clear()
 	_peer_slot.clear()
+	_peer_state_at.clear()
 	_next_slot = 1
 	_next_peer_id = 2
 	my_slot = 0
@@ -407,6 +411,19 @@ func _host_webrtc() -> void:
 	joined.emit()
 	_web_title("ROOM %s P%d" % [room_code, player_count()])
 	status.emit("ROOM %s OPEN - LISTED FOR OTHERS" % room_code)
+
+
+func _deferred_join() -> void:
+	# Leaving and re-joining straight away left the previous peer connection half
+	# torn down; the new one then competed with the corpse and ICE never settled.
+	var wait: float = 0.0
+	if _last_reset_at > 0:
+		wait = clampf(1.4 - float(Time.get_ticks_msec() - _last_reset_at) / 1000.0, 0.0, 1.4)
+	if wait > 0.0:
+		await get_tree().create_timer(wait).timeout
+		if role != "client" or room_code.length() < 6:
+			return
+	_join_webrtc()
 
 
 func _join_webrtc() -> void:
@@ -786,9 +803,34 @@ func _process(delta: float) -> void:
 	_tick_lobby_ui()
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
+	_tick_peer_watch()
 	if role == "client" and joined_flag and _peer_seen_at > 0 and not _host_gone_flag:
 		if Time.get_ticks_msec() - _peer_seen_at > 9000:
 			_host_gone()
+
+
+func _tick_peer_watch() -> void:
+	# A phone that leaves without a clean disconnect (closed tab, radio dropped)
+	# kept its peer id and its slot on the host for the whole session. The next
+	# guest then landed on a slot the transport still thought was taken, and the
+	# join failed until the zombie aged out - the "wait ten to thirty seconds"
+	# everybody hit after leaving and coming straight back.
+	if role != "host" or _peer_state_at.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	for id in _peer_state_at.keys():
+		if int(id) == local_id:
+			continue
+		var last: int = int(_peer_state_at[id])
+		if last <= 0 or now - last < 7000:
+			continue
+		_peer_state_at.erase(id)
+		_peer_seen_at = 0
+		_drop_puppet(int(id))
+		_peer_slot.erase(int(id))
+		if _rtc != null:
+			_rtc.remove_peer(int(id))
+		status.emit("PLAYER %d TIMED OUT" % int(id))
 
 
 func _tick_join_watch() -> void:
@@ -1100,7 +1142,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (30.0 if lob_ws else 16.0)
+	_lobby_at = now + (30.0 if lob_ws else 12.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1296,6 +1338,13 @@ func _net_mode(mode: String, slot: int = 0) -> void:
 	my_slot = slot
 	mode_id = mode
 	joined_flag = true
+	# The scene is usually built before this packet lands, so the body was created
+	# with the id the peer had at that moment - for a guest that is still 1. Left
+	# alone, the controller never owns it: no camera and no touch controls, while
+	# the host happily sees the puppet walking around. Hand the body over now.
+	if _local_player == null or not is_instance_valid(_local_player):
+		_local_player = _find_local_player()
+	_retarget_local_id()
 	_strip_sync()
 	joined.emit()
 
@@ -1432,6 +1481,7 @@ func _tick_puppets(delta: float) -> void:
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String) -> void:
 	_peer_seen_at = Time.get_ticks_msec()
+	_peer_state_at[id] = _peer_seen_at
 	if id == local_id:
 		return
 	var body: Node3D = _ensure_puppet(id)

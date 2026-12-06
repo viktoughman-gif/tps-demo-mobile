@@ -144,9 +144,19 @@ func blocks_world(pos: Vector2) -> bool:
 
 
 func _sync() -> Node:
+	var me: int = multiplayer.get_unique_id()
 	for player in get_tree().get_nodes_in_group(&"player_input_sync"):
-		if player.get_multiplayer_authority() == multiplayer.get_unique_id():
+		if player.get_multiplayer_authority() == me:
 			return player
+	# A guest body can still carry the host's authority for the first frames after
+	# it is added. The body itself knows whose it is, so the pad keeps working
+	# instead of going dead on a number that has not caught up.
+	var net: Node = get_node_or_null("/root/Net")
+	if net != null and net.has_method("is_local_body"):
+		for player in get_tree().get_nodes_in_group(&"player_input_sync"):
+			var body: Node = player.get_parent()
+			if body != null and bool(net.call("is_local_body", body)):
+				return player
 	return null
 
 
