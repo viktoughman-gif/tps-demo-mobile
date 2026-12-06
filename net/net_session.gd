@@ -32,7 +32,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 30
+const ROOM_TTL: int = 9
 
 var role: String = "off"          # off / host / client
 var transport: String = "none"    # none / webrtc / enet
@@ -204,6 +204,10 @@ func start_join(code: String = "", password: String = "") -> void:
 
 
 func reset() -> void:
+	if room_code != "" and role == "host":
+		# Tell the board the room is gone instead of letting it rot for the TTL.
+		_lbye = room_code
+		_lbye_at = Time.get_ticks_msec() + 100.0
 	joined_flag = false
 	local_id = 1
 	_sdp = ""
@@ -338,8 +342,15 @@ func _join_webrtc() -> void:
 
 func _make_conn(tag: String) -> WebRTCPeerConnection:
 	var conn: WebRTCPeerConnection = WebRTCPeerConnection.new()
+	# Two phones on mobile data sit behind carrier NAT, where plain STUN cannot
+	# punch through. A TURN relay is the only way across, so it is always offered.
 	var cfg: Dictionary = {
-		"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}],
+		"iceServers": [
+			{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]},
+			{"urls": ["turn:openrelay.metered.ca:80"], "username": "openrelayproject", "credential": "openrelayproject"},
+			{"urls": ["turn:openrelay.metered.ca:443"], "username": "openrelayproject", "credential": "openrelayproject"},
+			{"urls": ["turn:openrelay.metered.ca:443?transport=tcp"], "username": "openrelayproject", "credential": "openrelayproject"},
+		],
 	}
 	if conn.initialize(cfg) != OK:
 		return null
@@ -500,6 +511,12 @@ func _tick_join_watch() -> void:
 		if _ice_t > 2.0:
 			_ice_t = 0.0
 			status.emit("CONNECTING  ·  ICE %s" % _ice_name())
+		var ice_now: String = _ice_name()
+		if ice_now == "failed" or ice_now == "disconnected":
+			_connect_watch = 0.0
+			_poll_active = false
+			failed.emit("CONNECT BLOCKED  ·  DIFFERENT NETWORKS NEED A RELAY")
+			return
 		if Time.get_ticks_msec() / 1000.0 - _connect_watch > 14.0:
 			_connect_watch = 0.0
 			_poll_active = false
@@ -654,22 +671,27 @@ func _unpack(code: String) -> Dictionary:
 func scan_rooms(on: bool) -> void:
 	if not on:
 		_lobby_since = 0
+		_rooms.clear()
+		_rooms_visible = false
 		return
 	_lobby_since = int(Time.get_unix_time_from_system()) - 40
 	_lobby_at = 0.0
 
 
 func _tick_lobby(delta: float) -> void:
-	# Hosts advertise their open room; guests read the same public board. That is
-	# what removes the "type the code" step: the room simply appears in the list.
+	# Hosts advertise their open room; guests read the same public board. The relay
+	# is a public web service, so this works over any network, not only one Wi-Fi.
+	if _lbye != "" and Time.get_ticks_msec() >= _lbye_at:
+		if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "bye|" + _lbye)
+			_lbye = ""
 	if role == "host" and room_code != "":
 		_heart_at -= delta
 		if _heart_at <= 0.0:
-			_heart_at = 5.0
+			_heart_at = 3.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
-			_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
-	if role != "client" and role != "off":
-		return
+			if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+				_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if _lobby_since == 0:
 		return
 	if _lobby_get == null or _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
@@ -685,7 +707,6 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 	if code != 200:
 		return
 	var now: int = int(Time.get_unix_time_from_system())
-	var found: Dictionary = {}
 	for line in body.get_string_from_utf8().split("\n", false):
 		var parsed: Variant = JSON.parse_string(line)
 		if not parsed is Dictionary:
@@ -694,23 +715,44 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 		if str(msg.get("event", "")) != "message":
 			continue
 		var parts: PackedStringArray = str(msg.get("message", "")).split("|")
-		if parts.size() < 3 or parts[0] != "room":
+		if parts.size() < 2:
+			continue
+		if parts[0] == "bye":
+			_rooms.erase(parts[1])
+			continue
+		if parts[0] != "room" or parts.size() < 3:
 			continue
 		if now - int(msg.get("time", 0)) > ROOM_TTL:
 			continue
 		if parts[1] == room_code:
 			continue
-		var count: int = int(parts[3]) if parts.size() >= 4 else 2
-		if count >= MAX_PLAYERS:
+		_rooms[parts[1]] = {
+			"code": parts[1],
+			"mode": parts[2],
+			"count": int(parts[3]) if parts.size() >= 4 else 2,
+			"locked": parts.size() >= 5 and parts[4] == "1",
+			"t": int(msg.get("time", 0)),
+		}
+	# Expire whatever stopped advertising, so a host that walked away or lost
+	# signal does not leave a dead entry sitting in the list.
+	var alive: Dictionary = {}
+	for k in _rooms.keys():
+		var r: Dictionary = _rooms[k]
+		if now - int(r.get("t", 0)) > ROOM_TTL:
 			continue
-		var locked: bool = parts.size() >= 5 and parts[4] == "1"
-		found[parts[1]] = {"code": parts[1], "mode": parts[2], "count": count, "locked": locked}
-	if found.size() > 0 or _rooms_visible:
-		_rooms_visible = found.size() > 0
-		rooms_found.emit(found.values())
+		if int(r.get("count", 2)) >= MAX_PLAYERS:
+			continue
+		alive[k] = {"code": r["code"], "mode": r["mode"], "count": r["count"], "locked": r["locked"]}
+	_rooms = alive
+	if alive.size() > 0 or _rooms_visible:
+		_rooms_visible = alive.size() > 0
+		rooms_found.emit(alive.values())
 
 
 var _rooms_visible: bool = false
+var _rooms: Dictionary = {}      # code -> {code, mode, count, locked, t}
+var _lbye: String = ""           # room code we still have to withdraw
+var _lbye_at: float = 0.0
 
 
 # ---------------------------------------------------------------- connections
