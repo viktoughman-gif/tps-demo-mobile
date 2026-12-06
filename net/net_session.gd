@@ -105,6 +105,15 @@ var _heart_at: float = 0.0
 
 var _stage: Node = null
 var _local_player: Node3D = null
+# Boot markers, newest last. Shown on the readout panel: when a scene dies halfway
+# through _ready there is no body and no camera, and the last marker names the
+# step that never finished.
+var boot_log: Array[String] = []
+
+func boot(step: String) -> void:
+	boot_log.append(step)
+	if boot_log.size() > 12:
+		boot_log.remove_at(0)
 var _puppets: Dictionary = {}
 var _puppet_skin: Dictionary = {}
 var _puppet_state: Dictionary = {}

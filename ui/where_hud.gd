@@ -53,4 +53,9 @@ func _report() -> String:
 		lines.append("CAM %s" % cam.name)
 		lines.append("   pos=(%.1f %.1f %.1f) fwd=(%.2f %.2f %.2f)" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z])
 		lines.append("   %s" % path)
+	var net2: Node = get_node_or_null("/root/Net")
+	if net2 != null:
+		var boot: Variant = net2.get("boot_log")
+		if boot is Array and boot.size() > 0:
+			lines.append("BOOT " + " > ".join(PackedStringArray(boot).slice(max(0, boot.size() - 5))))
 	return "\n".join(lines)

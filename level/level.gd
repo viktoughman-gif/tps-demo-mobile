@@ -15,17 +15,10 @@ var lightmap_gi: LightmapGI = null
 
 
 func _ready() -> void:
+	Net.boot("1 stage")
 	if OS.has_environment("NET_DEBUG"):
 		print("[lvl] ready local=%s server=%s" % [str(Net.local_id), str(multiplayer.is_server())])
 	Net.register_stage(self)
-	Settings.apply_graphics_settings(get_window(), world_environment.environment, self)
-
-	if Settings.config_file.get_value("rendering", "gi_type") == Settings.GIType.SDFGI:
-		setup_sdfgi()
-	elif Settings.config_file.get_value("rendering", "gi_type") == Settings.GIType.VOXEL_GI:
-		setup_voxelgi()
-	else:
-		setup_lightmapgi()
 
 	# The server owns the red robots; every peer owns exactly one body of its own.
 	# Gating the player spawn on is_server() left a WebRTC guest with no body and
@@ -39,6 +32,7 @@ func _ready() -> void:
 	var static_cam: Camera3D = get_node_or_null("Camera3D")
 	if static_cam != null:
 		static_cam.current = false
+	Net.boot("2 cam")
 	_build_play_cam()
 	randomize()
 	var spawn_points = player_spawn_points.get_children()
@@ -55,7 +49,25 @@ func _ready() -> void:
 	if OS.has_environment("NET_DEBUG"):
 		print("[lvl] spawn slot=%d of %d" % [slot, spawn_points.size()])
 	add_player(Net.local_id, spawn_points[slot])
+	Net.boot("3 body")
 	Net.joined.connect(_on_joined)
+	# Graphics setup runs last and deferred: on one phone it threw, and because it
+	# sat above the spawn and camera code the peer was left with no body at all and
+	# the static level camera - the "stuck inside the scene structure" view. Nothing
+	# that can fail is allowed to stand in front of having a body and a camera.
+	call_deferred("_late_setup")
+
+
+func _late_setup() -> void:
+	Net.boot("4 gfx")
+	Settings.apply_graphics_settings(get_window(), world_environment.environment, self)
+	if Settings.config_file.get_value("rendering", "gi_type") == Settings.GIType.SDFGI:
+		setup_sdfgi()
+	elif Settings.config_file.get_value("rendering", "gi_type") == Settings.GIType.VOXEL_GI:
+		setup_voxelgi()
+	else:
+		setup_lightmapgi()
+	Net.boot("5 gi")
 
 
 func _on_joined() -> void:
