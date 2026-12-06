@@ -8,6 +8,7 @@ signal closed
 
 var _panel: PanelContainer = null
 var _col: VBoxContainer = null
+var _diag: Label = null
 var _title: Label = null
 var _status: Label = null
 var _rooms_head: Label = null
@@ -64,6 +65,12 @@ func _ready() -> void:
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_col.add_child(_status)
+	_diag = Label.new()
+	_diag.add_theme_font_size_override("font_size", 14)
+	_diag.add_theme_color_override("font_color", Color(0.45, 0.52, 0.62))
+	_diag.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_diag.visible = false
+	_col.add_child(_diag)
 
 	_rooms_head = Label.new()
 	_rooms_head.text = "OPEN ROOMS  ·  TAP ONE TO JOIN"
@@ -118,6 +125,7 @@ func _ready() -> void:
 
 	Net.status.connect(_on_status)
 	Net.failed.connect(_on_failed)
+	Net.diag.connect(func(_l): _refresh_diag())
 	Net.rooms_found.connect(_on_rooms)
 	visible = false
 
@@ -297,6 +305,14 @@ func _pad_press(d: String) -> void:
 func _on_status(text: String) -> void:
 	_status.add_theme_color_override("font_color", Color(0.60, 0.67, 0.80))
 	_status.text = text
+
+
+func _refresh_diag() -> void:
+	if _diag == null:
+		return
+	var tail: String = str(Net.call("diag_tail"))
+	_diag.text = tail
+	_diag.visible = tail != ""
 
 
 func _on_failed(reason: String) -> void:

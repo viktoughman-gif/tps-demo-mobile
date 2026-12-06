@@ -18,6 +18,7 @@ signal status(text: String)
 signal rooms_found(rooms: Array)
 signal joined
 signal failed(reason: String)
+signal diag(line: String)
 
 const PLAYER_SCENE: PackedScene = preload("res://player/player.tscn")
 const BULLET_SCENE: PackedScene = preload("res://player/bullet/bullet.tscn")
@@ -100,6 +101,21 @@ var _prop_next: int = 0
 var _remote_spawn: bool = false
 var _prop_seq: Dictionary = {}
 var _ghosts: Array = []
+var _diag_ring: PackedStringArray = []
+
+
+func _dq(t: String) -> void:
+	# A short trace of the last network steps, drawn on screen: a screenshot then
+	# says whether the knock left, was refused, or was answered - instead of
+	# "it does not work".
+	_diag_ring.append(t)
+	while _diag_ring.size() > 5:
+		_diag_ring.remove_at(0)
+	diag.emit(t)
+
+
+func diag_tail() -> String:
+	return " · ".join(_diag_ring)
 
 
 func _ready() -> void:
@@ -118,6 +134,23 @@ func _ready() -> void:
 	_lobby_get.timeout = 12.0
 	_lobby_get.request_completed.connect(_on_lobby_done)
 	add_child(_lobby_get)
+	if OS.has_feature("web"):
+		# Browser-visible dev hooks: a headless browser can host a room for a
+		# real device to join, which is how this handshake gets debugged without
+		# guessing what a phone did.
+		var auto: String = _web_query("autohost")
+		if auto != "":
+			var pw: String = _web_query("autopw")
+			start_host.call_deferred(auto, pw)
+			# A browser host sitting on the menu cannot be joined in a meaningful
+			# way, so take the same scene the guests will load.
+			var scenes: Dictionary = {
+				"sandbox": "res://sandbox/sandbox.tscn",
+				"roll": "res://roll/roll.tscn",
+				"level": "res://level/level.tscn",
+			}
+			if scenes.has(auto):
+				get_tree().change_scene_to_file(str(scenes[auto]))
 	# Dev hooks: several processes on one machine, no lobby UI.
 	var host_mode: String = OS.get_environment("NET_HOST_MODE")
 	if host_mode != "":
@@ -314,6 +347,19 @@ func _join_enet() -> void:
 
 # ------------------------------------------------------------- browser relay
 
+func _web_query(key: String) -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var raw: String = str(JavaScriptBridge.eval(
+		"new URLSearchParams(window.location.search).get('%s') || ''" % key, true))
+	return raw.strip_edges()
+
+
+func _web_title(t: String) -> void:
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("document.title = %s" % JSON.stringify(t), true)
+
+
 func _new_room_code() -> String:
 	var code: String = ""
 	for i in 6:
@@ -354,6 +400,7 @@ func _host_webrtc() -> void:
 	# room keeps advertising itself from inside the scene.
 	joined_flag = true
 	joined.emit()
+	_web_title("ROOM %s P%d" % [room_code, player_count()])
 	status.emit("ROOM %s OPEN - LISTED FOR OTHERS" % room_code)
 
 
@@ -658,6 +705,7 @@ func _tick_ws() -> void:
 		if OS.has_environment("NET_DEBUG") and not _ws_open_logged:
 			_ws_open_logged = true
 			print("[net] signal line open (%s)" % _ws_kind)
+		_dq("WSO")
 		while _ws.get_available_packet_count() > 0:
 			var packet: PackedByteArray = _ws.get_packet()
 			var line: String = packet.get_string_from_utf8().strip_edges()
@@ -699,6 +747,7 @@ func _tick_ws() -> void:
 				# works again once the radio settles.
 				_ws_tries = 8
 			var keep: String = _ws_kind
+			_dq("WSX")
 			_ws = WebSocketPeer.new()
 			_ws.connect_to_url(_ws_url(), TLSOptions.client())
 			_ws_kind = keep
@@ -751,6 +800,7 @@ func _tick_join_watch() -> void:
 	if _poll_active and now - _join_at > gap and _join_tries < 5:
 		_join_tries += 1
 		_join_at = now
+		_dq("K%d" % _join_tries)
 		status.emit("ASKING THE HOST  ·  TRY %d" % (_join_tries + 1))
 		_publish_raw("join|%s|%s" % [own_tag, join_password])
 	if _join_start > 0.0 and now - _join_start > 85.0:
@@ -776,6 +826,8 @@ func _publish_raw(body: String) -> void:
 		return
 	# One HTTPRequest cannot run two transfers, and a dropped offer used to mean a
 	# guest hanging on "CONNECTING..." forever, so publishes are queued.
+	var kind: String = body.split("|")[0]
+	_dq("Q" + kind.substr(0, 4))
 	_outbox.append(body)
 
 
@@ -804,6 +856,7 @@ func _flush_outbox() -> void:
 func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
 	# A public relay answers 429 when it thinks we are too eager. Silently dropping
 	# the offer there is what turned into "no answer yet", so put it back in line.
+	_dq("P%d" % code)
 	if code == 200 or code == 201 or code == 204:
 		_post_ok_at = Time.get_ticks_msec() / 1000.0
 		_refuse_n = 0
@@ -846,7 +899,7 @@ func _tick_poll() -> void:
 	if now < _poll_at:
 		return
 	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_poll_at = now + (7.0 if ws_live else 3.0)
+	_poll_at = now + (30.0 if ws_live else 4.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -857,6 +910,7 @@ func _tick_poll() -> void:
 
 
 func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_dq("G%d" % code)
 	if code != 200:
 		return
 	_poll_ok_at = Time.get_ticks_msec() / 1000.0
@@ -911,12 +965,14 @@ func _net_msg(payload: String, t: int = 0) -> void:
 				c.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 	elif role == "client" and parts[1] == own_tag:
 		if kind == "offer" and parts.size() >= 4:
+			_dq("OFF")
 			_accept_offer(_unpack(parts[3]), int(parts[2]))
 		elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
 			if _conn != null and _remote_set:
 				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 		elif kind == "ack":
 			_got_ack = true
+			_dq("ACK")
 			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
 		elif kind == "busy":
 			_join_at = 0.0
@@ -1012,7 +1068,8 @@ func _tick_lobby(delta: float) -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _lobby_at:
 		return
-	_lobby_at = now + 5.0
+	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+	_lobby_at = now + (30.0 if lob_ws else 5.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1141,6 +1198,7 @@ func _wire_peer_signals() -> void:
 
 func _on_peer_connected(id: int) -> void:
 	_heart_at = 0.0
+	_web_title("ROOM %s P%d  +%d" % [room_code, player_count(), id])
 	# Only a guest may stop listening. Turning the poll off on the host meant that
 	# after the first friend connected, the room was reachable through the live
 	# socket alone - and when that socket went quiet the host went deaf, which is
@@ -1168,6 +1226,7 @@ func _on_peer_connected(id: int) -> void:
 
 func _on_peer_disconnected(id: int) -> void:
 	_heart_at = 0.0
+	_web_title("ROOM %s P%d  -%d" % [room_code, player_count(), id])
 	_peer_slot.erase(id)
 	_drop_puppet(id)
 	if role == "host":
