@@ -102,6 +102,10 @@ var _remote_spawn: bool = false
 var _prop_seq: Dictionary = {}
 var _ghosts: Array = []
 var _diag_ring: PackedStringArray = []
+var _host_gone_flag: bool = false
+var _peer_seen_at: int = 0
+var solo_note: String = ""
+var solo_note_at: int = 0
 
 
 func _dq(t: String) -> void:
@@ -702,17 +706,6 @@ func _tick_ws() -> void:
 		return
 	_ws.poll()
 	var st: int = _ws.get_ready_state()
-	# A socket can report OPEN while the phone's radio has silently stopped
-	# delivering: the host then sits deaf, the guest knocks into a void, and the
-	# only symptom is "asking the host" forever. A quiet OPEN socket is cycled.
-	if st == WebSocketPeer.STATE_OPEN:
-		if _ws_last_at == 0:
-			_ws_last_at = Time.get_ticks_msec()
-		if Time.get_ticks_msec() - _ws_last_at > 32000:
-			_ws_last_at = 0
-			_dq("WSQ")
-			_ws.close()
-			return
 	if st == WebSocketPeer.STATE_OPEN:
 		if _ws_tries < 0:
 			pass
@@ -734,7 +727,6 @@ func _tick_ws() -> void:
 				continue
 			if not _fresh_msg(msg):
 				continue
-			_ws_last_at = Time.get_ticks_msec()
 			if _ws_kind == "lobby":
 				_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
 			else:
@@ -780,9 +772,6 @@ func _process(delta: float) -> void:
 	_tick_lobby_ui()
 	_tick_lobby(delta)
 	_tick_ghosts(delta)
-	# A host that closed the tab may never deliver a disconnect: WebRTC does not
-	# always notice. State packets arrive many times a second while the room is
-	# alive, so their absence is a reliable "the host is gone".
 	if role == "client" and joined_flag and _peer_seen_at > 0 and not _host_gone_flag:
 		if Time.get_ticks_msec() - _peer_seen_at > 9000:
 			_host_gone()
@@ -892,9 +881,7 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 	# no offers, and guests knocked forever. Two phones on one wifi share a
 	# public IP, so the relay refuses them often.
 	_refuse_n = mini(_refuse_n + 1, 6)
-	if role == "client" and not joined_flag:
-		status.emit("RELAY BUSY (%d)  ·  RETRYING IN %ds" % [code, int(minf(1.2 * float(_refuse_n), 9.0) + 1.0)])
-	var wait: float = minf(1.6 * float(_refuse_n), 20.0)
+	var wait: float = minf(1.2 * float(_refuse_n), 9.0)
 	_post_block_at = Time.get_ticks_msec() / 1000.0 + wait
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] post refused %d, back off %.1fs (%d in a row)" % [code, wait, _refuse_n])
@@ -923,7 +910,7 @@ func _tick_poll() -> void:
 	if now < _poll_at:
 		return
 	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_poll_at = now + (30.0 if ws_live else 12.0)
+	_poll_at = now + (30.0 if ws_live else 4.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1093,7 +1080,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (30.0 if lob_ws else 14.0)
+	_lobby_at = now + (30.0 if lob_ws else 5.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1204,16 +1191,11 @@ var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
 var _ws_issued_at: float = 0.0
 var _ws_open_logged: bool = false
-var _ws_last_at: int = 0
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
 var _lpost_issued_at: float = 0.0
 var _lget_issued_at: float = 0.0
-var _host_gone_flag: bool = false
-var solo_note: String = ""
-var solo_note_at: int = 0
-var _peer_seen_at: int = 0
 
 
 # ---------------------------------------------------------------- connections
@@ -1265,10 +1247,7 @@ func _on_peer_disconnected(id: int) -> void:
 				break
 		if _rtc != null:
 			_rtc.remove_peer(id)
-	if role == "client" and id == 1:
-		# The host closed the room. There is nothing left to hand over here: with two
-		# players the survivor is alone anyway, so drop the session cleanly instead of
-		# leaving the client aimed at a room nobody answers - that is what froze it.
+	if role == "client" and id == 1 and joined_flag:
 		_host_gone()
 		return
 	if joined_flag:
@@ -1280,8 +1259,6 @@ func _host_gone() -> void:
 		return
 	reset()
 	_host_gone_flag = true
-	# Back to a plain local game: offline peer, id 1, and the body re-owned to match,
-	# so the controller keeps its camera and the world stays interactive.
 	local_id = 1
 	joined_flag = false
 	_retarget_local_id()
@@ -1321,9 +1298,6 @@ func register_player(player: Node3D) -> void:
 	if player != null and is_instance_valid(player):
 		if int(player.get("player_id")) != local_id:
 			player.set("player_id", local_id)
-		# This body is this peer's own by definition - the caller is the level, which
-		# built it for local_id. Say so instead of letting the controller work it out
-		# from authority numbers that are not final yet.
 		var ctl: Node = player.get_node_or_null("InputSynchronizer")
 		if ctl != null and ctl.has_method("_claim_if_mine"):
 			ctl.call_deferred("_claim_if_mine")
@@ -1641,16 +1615,14 @@ func _net_shot(id: int, origin: Vector3, dir: Vector3) -> void:
 		return
 	if _stage == null or not is_instance_valid(_stage):
 		return
-	if OS.has_environment("NET_DEBUG"):
-		print("[net] shot from %d at %s" % [id, str(origin)])
 	_spawn_ghost(origin, dir)
 
 
 func _spawn_ghost(origin: Vector3, dir: Vector3) -> void:
 	# The bullet only simulates on the server, so a remote round froze at the muzzle
 	# and nothing visibly travelled - which read as "shots are not synchronised".
-	# A tracer is drawn explicitly instead: a stretched glow that fades in a third
-	# of a second. No physics, no particles, and it cannot end up invisible.
+	# Draw the tracer here instead: a stretched glow that fades in a third of a
+	# second, no physics and no particles, so it cannot end up invisible.
 	var n: Vector3 = dir.normalized() if dir.length() > 0.001 else Vector3(0.0, 0.0, -1.0)
 	if _stage == null or not is_instance_valid(_stage):
 		return
@@ -1670,8 +1642,6 @@ func _spawn_ghost(origin: Vector3, dir: Vector3) -> void:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	beam.material_override = mat
 	_stage.add_child(beam)
-	# A cylinder runs along its local Y, so tilt it onto the shot line and centre it
-	# half a beam length downrange.
 	beam.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, n)), origin + n * 3.5)
 	_ghosts.append({"node": beam, "dir": n, "t": 0.0, "life": 0.30})
 
@@ -1692,8 +1662,7 @@ func _tick_ghosts(delta: float) -> void:
 		if node is MeshInstance3D:
 			var mat: StandardMaterial3D = (node as MeshInstance3D).material_override as StandardMaterial3D
 			if mat != null:
-				var k: float = clampf(1.0 - float(g["t"]) / maxf(life, 0.01), 0.0, 1.0)
-				mat.albedo_color.a = 0.95 * k
+				mat.albedo_color.a = 0.95 * clampf(1.0 - float(g["t"]) / maxf(life, 0.01), 0.0, 1.0)
 		else:
 			node.global_transform.origin = node.global_transform.origin + (g["dir"] as Vector3) * 20.0 * delta
 

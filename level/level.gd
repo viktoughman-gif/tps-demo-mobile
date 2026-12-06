@@ -41,12 +41,19 @@ func _ready() -> void:
 		static_cam.current = false
 	randomize()
 	var spawn_points = player_spawn_points.get_children()
-	spawn_points.shuffle()
+	# "Pick a random marker" put both peers on the same one often enough to matter:
+	# the bodies stood inside each other and the guest camera ended up in the other
+	# robot's chest. A marker per peer has to be deterministic and distinct.
+	var slot: int = int(Net.local_id) - 1
+	if int(Net.my_slot) > 0:
+		slot = int(Net.my_slot)
+	if slot < 0 or slot >= spawn_points.size():
+		slot = 0
 	# Only the local body is spawned here; the other player arrives as a Net puppet,
 	# so the stock "spawn every peer" loop would double it.
 	if OS.has_environment("NET_DEBUG"):
-		print("[lvl] spawn points=%d" % spawn_points.size())
-	add_player(Net.local_id, spawn_points.pop_front())
+		print("[lvl] spawn slot=%d of %d" % [slot, spawn_points.size()])
+	add_player(Net.local_id, spawn_points[slot])
 
 
 func setup_sdfgi() -> void:
