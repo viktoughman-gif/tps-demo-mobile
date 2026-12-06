@@ -22,6 +22,12 @@ const MIRRORS: Array[String] = [
 ]
 const LOCAL_PATH: String = "user://level.pck"
 const SCENE_PATH: String = "res://level/level.tscn"
+# The pack carries geometry and textures only. The scene and its script ship in the
+# build itself, because a mounted pack overrides the build's files: every fix made
+# to level.gd in the app was silently replaced by whatever copy sat inside the
+# thirteen-megabyte pack, which is why a guest phone kept showing the level's
+# framing camera and no body while the same build played fine on the host.
+const GEOMETRY_PATH: String = "res://level/geometry/scenes/structure.tscn"
 const EXPECTED_BYTES: int = 33273512
 const STALL_MS: int = 12000
 
@@ -37,14 +43,14 @@ var _last_move: int = 0
 func _ready() -> void:
 	if not FileAccess.file_exists(LOCAL_PATH):
 		return
-	if ProjectSettings.load_resource_pack(LOCAL_PATH, true):
-		mounted = ResourceLoader.exists(SCENE_PATH)
+	if ProjectSettings.load_resource_pack(LOCAL_PATH, false):
+		mounted = ResourceLoader.exists(GEOMETRY_PATH)
 		if not mounted:
 			_clear_cache()
 
 
 func has_level() -> bool:
-	return mounted or ResourceLoader.exists(SCENE_PATH)
+	return ResourceLoader.exists(SCENE_PATH) and ResourceLoader.exists(GEOMETRY_PATH)
 
 
 func ensure(on_done: Callable) -> void:
