@@ -1118,7 +1118,9 @@ func _tick_lobby(delta: float) -> void:
 		if _heart_at <= 0.0:
 			# The relay allows sixty publishes per five minutes per public IP and
 			# both phones share one, so the advert is a lease, not a drumbeat.
-			_heart_at = 32.0
+			# Twenty-four seconds: a room shows up on the other phone's board within
+			# one advert, and two phones behind one IP still fit the relay budget.
+			_heart_at = 24.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising

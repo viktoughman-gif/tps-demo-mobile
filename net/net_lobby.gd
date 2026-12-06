@@ -201,6 +201,10 @@ func _on_refresh() -> void:
 	_clear_rooms()
 	Net.scan_rooms(true)
 	_status.text = "REFRESHING ROOM LIST..."
+	# A second look shortly after the first catches a room whose advert was already
+	# on its way; one scan alone showed a board that was a beat too old.
+	await get_tree().create_timer(1.5).timeout
+	Net.scan_rooms(true)
 
 
 func _on_rooms(rooms: Array) -> void:
