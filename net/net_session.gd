@@ -75,6 +75,9 @@ var _join_at: float = 0.0         # guest: when it last asked to join
 var _join_tries: int = 0
 var _join_start: float = 0.0
 var _got_ack: bool = false
+var _ack_at: int = 0
+var _reack_tag: String = ""
+var _reack_at: int = 0
 var _poll: HTTPRequest = null
 var _lobby_get: HTTPRequest = null
 var _poll_active: bool = false
@@ -502,6 +505,8 @@ func _on_join(tag: String) -> void:
 	# Answer the knock before doing any work: if the handshake below fails, the
 	# guest at least learns the host is alive instead of retrying blind.
 	_publish_raw("ack|%s" % tag)
+	_reack_tag = tag
+	_reack_at = Time.get_ticks_msec() + 1500
 	if _links.has(tag):
 		var old: Dictionary = _links[tag]
 		var unanswered: bool = not bool(old.get("answered", false))
@@ -870,6 +875,16 @@ func _tick_join_watch() -> void:
 	if _join_at <= 0.0 or _conn != null or _client_due > 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
+	if _got_ack and _ack_at > 0 and _join_tries < 5 \
+			and Time.get_ticks_msec() - _ack_at > 3000:
+		# The host said it heard us but the offer never landed: ask again at once
+		# instead of sitting on ASKING THE HOST until the eighty-five second timeout.
+		_ack_at = Time.get_ticks_msec()
+		_join_tries += 1
+		_join_at = now
+		_dq("KR%d" % _join_tries)
+		_publish_raw("join|%s|%s" % [own_tag, join_password])
+		return
 	# Graduated knocks. The relay grants sixty publishes per five minutes per
 	# public IP, and both phones sit behind the same one: hammering it every
 	# five seconds spent the whole budget and starved the room adverts, which
@@ -885,9 +900,6 @@ func _tick_join_watch() -> void:
 		_join_at = 0.0
 		_join_start = 0.0
 		_poll_active = false
-		# Nobody answered after five knocks: retire the entry for everyone instead
-		# of leaving a room on the board that cannot be joined.
-		_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, "dead|" + room_code)
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
 
 
@@ -986,7 +998,8 @@ func _tick_poll() -> void:
 	# the advert that makes the room visible. Thirty seconds while the line is
 	# open, ten while it is down: still inside the budget with a guest on the
 	# same public IP, and the knock is answered by the push channel anyway.
-	_poll_at = now + (30.0 if ws_live else 10.0)
+	var want_knock: bool = (role == "host" and _links.is_empty()) or (role == "client" and not joined_flag)
+	_poll_at = now + ((12.0 if (not ws_live or want_knock) else 30.0))
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1062,6 +1075,7 @@ func _net_msg(payload: String, t: int = 0) -> void:
 				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 		elif kind == "ack":
 			_got_ack = true
+			_ack_at = Time.get_ticks_msec()
 			_dq("ACK")
 			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
 		elif kind == "busy":
@@ -1133,6 +1147,11 @@ func scan_rooms(on: bool) -> void:
 
 
 func _tick_lobby(delta: float) -> void:
+	if _reack_at > 0 and Time.get_ticks_msec() >= _reack_at:
+		_reack_at = 0
+		if _reack_tag != "" and role == "host":
+			_publish_raw("ack|%s" % _reack_tag)
+		_reack_tag = ""
 	# Hosts advertise their open room; guests read the same public board. The relay
 	# is a public web service, so this works over any network, not only one Wi-Fi.
 	if _lbye != "" and Time.get_ticks_msec() >= _lbye_at:
