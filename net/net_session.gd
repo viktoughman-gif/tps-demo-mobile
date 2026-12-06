@@ -702,6 +702,17 @@ func _tick_ws() -> void:
 		return
 	_ws.poll()
 	var st: int = _ws.get_ready_state()
+	# A socket can report OPEN while the phone's radio has silently stopped
+	# delivering: the host then sits deaf, the guest knocks into a void, and the
+	# only symptom is "asking the host" forever. A quiet OPEN socket is cycled.
+	if st == WebSocketPeer.STATE_OPEN:
+		if _ws_last_at == 0:
+			_ws_last_at = Time.get_ticks_msec()
+		if Time.get_ticks_msec() - _ws_last_at > 32000:
+			_ws_last_at = 0
+			_dq("WSQ")
+			_ws.close()
+			return
 	if st == WebSocketPeer.STATE_OPEN:
 		if _ws_tries < 0:
 			pass
@@ -723,6 +734,7 @@ func _tick_ws() -> void:
 				continue
 			if not _fresh_msg(msg):
 				continue
+			_ws_last_at = Time.get_ticks_msec()
 			if _ws_kind == "lobby":
 				_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
 			else:
@@ -880,7 +892,9 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 	# no offers, and guests knocked forever. Two phones on one wifi share a
 	# public IP, so the relay refuses them often.
 	_refuse_n = mini(_refuse_n + 1, 6)
-	var wait: float = minf(1.2 * float(_refuse_n), 9.0)
+	if role == "client" and not joined_flag:
+		status.emit("RELAY BUSY (%d)  ·  RETRYING IN %ds" % [code, int(minf(1.2 * float(_refuse_n), 9.0) + 1.0)])
+	var wait: float = minf(1.6 * float(_refuse_n), 20.0)
 	_post_block_at = Time.get_ticks_msec() / 1000.0 + wait
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] post refused %d, back off %.1fs (%d in a row)" % [code, wait, _refuse_n])
@@ -909,7 +923,7 @@ func _tick_poll() -> void:
 	if now < _poll_at:
 		return
 	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_poll_at = now + (30.0 if ws_live else 4.0)
+	_poll_at = now + (30.0 if ws_live else 12.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1079,7 +1093,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (30.0 if lob_ws else 5.0)
+	_lobby_at = now + (30.0 if lob_ws else 14.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1190,6 +1204,7 @@ var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
 var _ws_issued_at: float = 0.0
 var _ws_open_logged: bool = false
+var _ws_last_at: int = 0
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
