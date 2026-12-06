@@ -66,6 +66,7 @@ var _peer_slot: Dictionary = {}
 
 var _post: HTTPRequest = null
 var _lpost: HTTPRequest = null
+var _adpost: HTTPRequest = null
 var _outbox: Array = []           # publishes queue: one HTTPRequest at a time
 var _inflight: String = ""        # body currently being posted
 var _post_block_at: float = 0.0   # backoff after a refused publish
@@ -138,6 +139,10 @@ func _ready() -> void:
 	_lpost = HTTPRequest.new()
 	_lpost.timeout = 12.0
 	add_child(_lpost)
+	_adpost = HTTPRequest.new()
+	_adpost.timeout = 8.0
+	_adpost.request_completed.connect(_on_ad_done)
+	add_child(_adpost)
 	_lobby_get = HTTPRequest.new()
 	_lobby_get.timeout = 12.0
 	_lobby_get.request_completed.connect(_on_lobby_done)
@@ -1136,7 +1141,6 @@ func _tick_lobby(delta: float) -> void:
 	if _lpost != null and _lpost.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		if Time.get_ticks_msec() / 1000.0 - _lpost_issued_at > 7.0:
 			_rebuild_lpost()
-			return
 	if role == "host" and room_code != "":
 		# The advert is an event, not a heartbeat: posted when the room opens, again
 		# only when the player count changes, and withdrawn with bye on the way out.
@@ -1159,9 +1163,8 @@ func _tick_lobby(delta: float) -> void:
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
 			# itself the moment it was busy negotiating.
-			if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
-				_lpost_issued_at = Time.get_ticks_msec() / 1000.0
-				_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
+			if _adpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+				_adpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if _lobby_since == 0:
 		return
 	if _lobby_get == null or _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
@@ -1208,6 +1211,18 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 
 
 var _ad_fail_n: int = 0
+
+
+func _on_ad_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	# The advert is the only thing that makes a room visible, so its result is
+	# written where the player can read it: AD200 means listed, AD429 means the
+	# relay refused the public IP and nobody can see the room.
+	_dq("AD%d" % code)
+	if code >= 200 and code < 300:
+		_ad_fail_n = 0
+		return
+	_ad_fail_n = mini(_ad_fail_n + 1, 5)
+	_heart_at = minf(_heart_at, 3.0)
 
 
 func _on_lpost_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
