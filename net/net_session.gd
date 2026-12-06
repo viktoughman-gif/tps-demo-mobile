@@ -32,7 +32,12 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 9
+const ROOM_TTL: int = 25
+const STUN_SERVERS: Array = [
+	"stun:stun.l.google.com:19302",
+	"stun:stun1.l.google.com:19302",
+	"stun:stun.cloudflare.com:3478",
+]
 
 var role: String = "off"          # off / host / client
 var transport: String = "none"    # none / webrtc / enet
@@ -61,6 +66,9 @@ var _peer_slot: Dictionary = {}
 var _post: HTTPRequest = null
 var _lpost: HTTPRequest = null
 var _outbox: Array = []           # publishes queue: one HTTPRequest at a time
+var _inflight: String = ""        # body currently being posted
+var _post_block_at: float = 0.0   # backoff after a refused publish
+var _post_at: float = 0.0         # when the last publish actually left
 var _join_at: float = 0.0         # guest: when it last asked to join
 var _join_tries: int = 0
 var _poll: HTTPRequest = null
@@ -88,6 +96,7 @@ var _ghosts: Array = []
 func _ready() -> void:
 	_post = HTTPRequest.new()
 	_post.timeout = 12.0
+	_post.request_completed.connect(_on_post_done)
 	add_child(_post)
 	_poll = HTTPRequest.new()
 	_poll.timeout = 12.0
@@ -233,7 +242,10 @@ func reset() -> void:
 	room_password = ""
 	join_password = ""
 	_outbox.clear()
+	_inflight = ""
+	_post_block_at = 0.0
 	_join_at = 0.0
+	close_signal_line()
 	if _conn != null:
 		_conn.close()
 	_conn = null
@@ -319,6 +331,7 @@ func _host_webrtc() -> void:
 	_since = int(Time.get_unix_time_from_system()) - 2
 	_poll_active = true
 	_poll_at = 0.0
+	open_signal_line("topic")
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
 	# The host goes straight into the game: players can join whenever, and the
 	# room keeps advertising itself from inside the scene.
@@ -333,24 +346,31 @@ func _join_webrtc() -> void:
 		return
 	status.emit("LOOKING FOR ROOM %s..." % room_code)
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
-	_since = int(Time.get_unix_time_from_system()) - 600
+	_since = int(Time.get_unix_time_from_system()) - 30
 	_poll_active = true
 	_poll_at = 0.0
+	open_signal_line("topic")
 	_join_at = Time.get_ticks_msec() / 1000.0
 	_publish_raw("join|%s|%s" % [own_tag, join_password])
 
 
 func _make_conn(tag: String) -> WebRTCPeerConnection:
 	var conn: WebRTCPeerConnection = WebRTCPeerConnection.new()
-	# Two phones on mobile data sit behind carrier NAT, where plain STUN cannot
-	# punch through. A TURN relay is the only way across, so it is always offered.
+	# Two phones on mobile data sit behind carrier NAT, where a plain STUN punch
+	# usually fails. If a relay is configured it is used first; otherwise this is
+	# a direct-only build and the UI says so.
+	var ice: Array = []
+	for srv in STUN_SERVERS:
+		ice.append({"urls": [srv]})
+	var turn_url: String = OS.get_environment("NET_TURN_URL")
+	if turn_url != "":
+		ice.append({
+			"urls": [turn_url],
+			"username": OS.get_environment("NET_TURN_USER"),
+			"credential": OS.get_environment("NET_TURN_PASS"),
+		})
 	var cfg: Dictionary = {
-		"iceServers": [
-			{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]},
-			{"urls": ["turn:openrelay.metered.ca:80"], "username": "openrelayproject", "credential": "openrelayproject"},
-			{"urls": ["turn:openrelay.metered.ca:443"], "username": "openrelayproject", "credential": "openrelayproject"},
-			{"urls": ["turn:openrelay.metered.ca:443?transport=tcp"], "username": "openrelayproject", "credential": "openrelayproject"},
-		],
+		"iceServers": ice,
 	}
 	if conn.initialize(cfg) != OK:
 		return null
@@ -374,6 +394,10 @@ func _free_id() -> int:
 
 func _on_join(tag: String) -> void:
 	if _links.has(tag):
+		var old: Dictionary = _links[tag]
+		if str(old.get("sdp", "")) != "" and not bool(old.get("answered", false)):
+			old["sent"] = false
+			old["due"] = Time.get_ticks_msec() + 100.0
 		return
 	var pid: int = _free_id()
 	if pid < 0:
@@ -404,12 +428,12 @@ func _on_local_description(type: String, sdp: String, tag: String) -> void:
 		if c != null:
 			c.set_local_description("offer", sdp)
 		l["sdp"] = sdp
-		l["due"] = now + 800.0
+		l["due"] = now + 1500.0
 	else:
 		if _conn != null:
 			_conn.set_local_description("answer", sdp)
 		_sdp = sdp
-		_client_due = now + 800.0
+		_client_due = now + 1500.0
 
 
 func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> void:
@@ -422,8 +446,6 @@ func _on_ice_candidate(media: String, index: int, name: String, tag: String) -> 
 			_publish_raw("cand|%s|H|%s|%d|%s" % [tag, media, index, name])
 	else:
 		_cands.append({"m": media, "i": index, "n": name})
-		if _remote_set:
-			_publish_raw("cand|%s|G|%s|%d|%s" % [own_tag, media, index, name])
 
 
 func _apply_answer(tag: String, blob: Dictionary) -> void:
@@ -446,6 +468,7 @@ func _apply_answer(tag: String, blob: Dictionary) -> void:
 func _accept_offer(blob: Dictionary, pid: int) -> void:
 	if _conn != null or joined_flag:
 		return
+	_join_at = 0.0
 	status.emit("ROOM FOUND  ·  BUILDING ANSWER...")
 	_rtc = WebRTCMultiplayerPeer.new()
 	if _rtc.create_client(pid) != OK:
@@ -488,9 +511,85 @@ func _publish_due() -> void:
 			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 
 
+# ------------------------------------------------------------ live signal line
+
+func _ws_url() -> String:
+	var topic: String = LOBBY_TOPIC if _ws_kind == "lobby" else _topic()
+	var since: int = _lobby_since if _ws_kind == "lobby" else _since
+	return "wss://ntfy.sh/%s/ws?since=%d" % [topic, since]
+
+
+func open_signal_line(kind: String) -> void:
+	_ws_kind = kind
+	_ws_tries = 0
+	_ws_open_logged = false
+	_ws_retry_at = 0.0
+	if _ws != null:
+		_ws.close()
+		_ws = null
+	_ws = WebSocketPeer.new()
+	_ws.connect_to_url(_ws_url(), TLSOptions.client())
+
+
+func close_signal_line() -> void:
+	if _ws != null:
+		_ws.close()
+		_ws = null
+	_ws_kind = ""
+	_ws_retry_at = 0.0
+	_ws_tries = 0
+
+
+func _tick_ws() -> void:
+	if _ws == null:
+		return
+	_ws.poll()
+	var st: int = _ws.get_ready_state()
+	if st == WebSocketPeer.STATE_OPEN:
+		if _ws_tries < 0:
+			pass
+		_ws_tries = 0
+		if OS.has_environment("NET_DEBUG") and not _ws_open_logged:
+			_ws_open_logged = true
+			print("[net] signal line open (%s)" % _ws_kind)
+		while _ws.get_available_packet_count() > 0:
+			var packet: PackedByteArray = _ws.get_packet()
+			var line: String = packet.get_string_from_utf8().strip_edges()
+			if line == "":
+				continue
+			var parsed: Variant = JSON.parse_string(line)
+			if not parsed is Dictionary:
+				continue
+			var msg: Dictionary = parsed
+			if str(msg.get("event", "")) != "message":
+				continue
+			if _ws_kind == "lobby":
+				_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+			else:
+				_since = maxi(_since, int(msg.get("time", _since)) + 1)
+				_net_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+	elif st == WebSocketPeer.STATE_CLOSED:
+		var now: float = Time.get_ticks_msec() / 1000.0
+		if _ws_retry_at <= 0.0:
+			_ws_retry_at = now + 1.5
+		elif now >= _ws_retry_at:
+			_ws_retry_at = 0.0
+			_ws_tries += 1
+			if _ws_tries > 5:
+				# Give up on the live line; the slow HTTP poll takes over so the
+				# handshake still happens, just a couple of seconds later.
+				_ws = null
+				return
+			var keep: String = _ws_kind
+			_ws = WebSocketPeer.new()
+			_ws.connect_to_url(_ws_url(), TLSOptions.client())
+			_ws_kind = keep
+
+
 # ------------------------------------------------------------------ packets
 
 func _process(delta: float) -> void:
+	_tick_ws()
 	_flush_outbox()
 	_publish_due()
 	_tick_join_watch()
@@ -522,7 +621,7 @@ func _tick_join_watch() -> void:
 			_poll_active = false
 			failed.emit("COULD NOT CONNECT - TAP THE ROOM AGAIN")
 		return
-	if _join_at <= 0.0:
+	if _join_at <= 0.0 or _conn != null or _client_due > 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if _poll_active and now - _join_at > 8.0 and _join_tries < 2:
@@ -560,15 +659,36 @@ func _flush_outbox() -> void:
 		return
 	if _post.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
-	var body: String = _outbox[0]
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if now < _post_block_at or now - _post_at < 1.1:
+		return
+	_post_at = now
+	var body: String = str(_outbox[0])
 	if _post.request(RELAY + "/" + _topic(), PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body) == OK:
 		_outbox.remove_at(0)
+		_inflight = body
 		if OS.has_environment("NET_DEBUG"):
-			print("[net] posted %s" % body.substr(0, 20))
+			print("[net] posted %s" % body.substr(0, 24))
+
+
+func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	# A public relay answers 429 when it thinks we are too eager. Silently dropping
+	# the offer there is what turned into "no answer yet", so put it back in line.
+	if code == 200 or code == 201 or code == 204:
+		_inflight = ""
+		return
+	if _inflight != "":
+		_outbox.push_front(_inflight)
+		_inflight = ""
+	_post_block_at = Time.get_ticks_msec() + 1200.0
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] post refused %d, queued again" % code)
 
 
 func _tick_poll() -> void:
 	if not _poll_active:
+		return
+	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		return
 	if role != "host" and int(Time.get_unix_time_from_system()) > _deadline:
 		_poll_active = false
@@ -579,7 +699,7 @@ func _tick_poll() -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
 		return
-	_poll_at = now + 1.0
+	_poll_at = now + 4.0
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -592,8 +712,6 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 	if code != 200:
 		return
 	var text: String = body.get_string_from_utf8()
-	if OS.has_environment("NET_DEBUG") and text.strip_edges() != "":
-		print("[net] poll %d bytes code=%d role=%s" % [text.length(), code, role])
 	for line in text.split("\n", false):
 		var parsed: Variant = JSON.parse_string(line)
 		if not parsed is Dictionary:
@@ -601,45 +719,44 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 		var msg: Dictionary = parsed
 		if str(msg.get("event", "")) != "message":
 			continue
-		# ntfy treats "since" as inclusive: step past the message or the same
-		# join is handed to us again on the next poll.
 		_since = maxi(_since, int(msg.get("time", _since)) + 1)
-		var payload: String = str(msg.get("message", ""))
-		var parts: PackedStringArray = payload.split("|")
-		if parts.size() < 2:
-			continue
-		var kind: String = parts[0]
-		if OS.has_environment("NET_DEBUG"):
-			print("[net] %s saw %s" % [role, payload.substr(0, 20)])
-		if role == "host":
-			if kind == "join":
-				var given: String = parts[2] if parts.size() >= 3 else ""
-				if room_password != "" and given != room_password:
-					_publish_raw("deny|" + parts[1])
-					continue
-				_on_join(parts[1])
-			elif kind == "answer" and parts.size() >= 3:
-				_apply_answer(parts[1], _unpack(parts[2]))
-			elif kind == "cand" and parts.size() >= 6 and parts[2] == "G":
-				var l: Dictionary = _links.get(parts[1], {})
-				var c = l.get("conn")
-				if c != null:
-					c.add_ice_candidate(parts[3], int(parts[4]), parts[5])
-			elif kind == "bye":
-				_drop_link(parts[1])
-		elif role == "client" and parts[1] == own_tag:
-			if kind == "offer" and parts.size() >= 4:
-				_accept_offer(_unpack(parts[3]), int(parts[2]))
-			elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
-				if _conn != null and _remote_set:
-					_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
-			elif kind == "deny":
-				_join_at = 0.0
-				_poll_active = false
-				failed.emit("WRONG ROOM CODE")
-			elif kind == "full":
-				_join_at = 0.0
-				failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
+		_net_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+
+
+func _net_msg(payload: String, t: int = 0) -> void:
+	var parts: PackedStringArray = payload.split("|")
+	if parts.size() < 2:
+		return
+	var kind: String = parts[0]
+	if OS.has_environment("NET_DEBUG"):
+		print("[net] %s saw %s" % [role, payload.substr(0, 24)])
+	if role == "host":
+		if kind == "join":
+			var given: String = parts[2] if parts.size() >= 3 else ""
+			if room_password != "" and given != room_password:
+				_publish_raw("deny|" + parts[1])
+				return
+			_on_join(parts[1])
+		elif kind == "answer" and parts.size() >= 3:
+			_apply_answer(parts[1], _unpack(parts[2]))
+		elif kind == "cand" and parts.size() >= 6 and parts[2] == "G":
+			var l: Dictionary = _links.get(parts[1], {})
+			var c = l.get("conn")
+			if c != null:
+				c.add_ice_candidate(parts[3], int(parts[4]), parts[5])
+	elif role == "client" and parts[1] == own_tag:
+		if kind == "offer" and parts.size() >= 4:
+			_accept_offer(_unpack(parts[3]), int(parts[2]))
+		elif kind == "cand" and parts.size() >= 6 and parts[2] == "H":
+			if _conn != null and _remote_set:
+				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
+		elif kind == "deny":
+			_join_at = 0.0
+			_poll_active = false
+			failed.emit("WRONG ROOM CODE")
+		elif kind == "full":
+			_join_at = 0.0
+			failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
 
 
 func _drop_link(tag: String) -> void:
@@ -670,12 +787,15 @@ func _unpack(code: String) -> Dictionary:
 
 func scan_rooms(on: bool) -> void:
 	if not on:
+		if _ws_kind == "lobby":
+			close_signal_line()
 		_lobby_since = 0
 		_rooms.clear()
 		_rooms_visible = false
 		return
 	_lobby_since = int(Time.get_unix_time_from_system()) - 40
 	_lobby_at = 0.0
+	open_signal_line("lobby")
 
 
 func _tick_lobby(delta: float) -> void:
@@ -688,9 +808,9 @@ func _tick_lobby(delta: float) -> void:
 	if role == "host" and room_code != "":
 		_heart_at -= delta
 		if _heart_at <= 0.0:
-			_heart_at = 3.0
+			_heart_at = 8.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
-			if _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+			if _outbox.is_empty() and _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED and Time.get_ticks_msec() / 1000.0 - _post_at > 2.0:
 				_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
 	if _lobby_since == 0:
 		return
@@ -699,14 +819,13 @@ func _tick_lobby(delta: float) -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _lobby_at:
 		return
-	_lobby_at = now + 2.0
+	_lobby_at = now + 5.0
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
 
 func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if code != 200:
 		return
-	var now: int = int(Time.get_unix_time_from_system())
 	for line in body.get_string_from_utf8().split("\n", false):
 		var parsed: Variant = JSON.parse_string(line)
 		if not parsed is Dictionary:
@@ -714,27 +833,41 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 		var msg: Dictionary = parsed
 		if str(msg.get("event", "")) != "message":
 			continue
-		var parts: PackedStringArray = str(msg.get("message", "")).split("|")
-		if parts.size() < 2:
-			continue
-		if parts[0] == "bye":
-			_rooms.erase(parts[1])
-			continue
-		if parts[0] != "room" or parts.size() < 3:
-			continue
-		if now - int(msg.get("time", 0)) > ROOM_TTL:
-			continue
-		if parts[1] == room_code:
-			continue
-		_rooms[parts[1]] = {
-			"code": parts[1],
-			"mode": parts[2],
-			"count": int(parts[3]) if parts.size() >= 4 else 2,
-			"locked": parts.size() >= 5 and parts[4] == "1",
-			"t": int(msg.get("time", 0)),
-		}
+		_lobby_since = maxi(_lobby_since, int(msg.get("time", _lobby_since)) + 1)
+		_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+
+
+func _lobby_msg(payload: String, t: int) -> void:
+	if t <= 0:
+		t = int(Time.get_unix_time_from_system())
+	var now: int = int(Time.get_unix_time_from_system())
+	var parts: PackedStringArray = payload.split("|")
+	if parts.size() < 2:
+		return
+	if parts[0] == "bye":
+		_rooms.erase(parts[1])
+		_publish_rooms()
+		return
+	if parts[0] != "room" or parts.size() < 3:
+		return
+	if now - t > ROOM_TTL:
+		return
+	if parts[1] == room_code:
+		return
+	_rooms[parts[1]] = {
+		"code": parts[1],
+		"mode": parts[2],
+		"count": int(parts[3]) if parts.size() >= 4 else 2,
+		"locked": parts.size() >= 5 and parts[4] == "1",
+		"t": t,
+	}
+	_publish_rooms()
+
+
+func _publish_rooms() -> void:
 	# Expire whatever stopped advertising, so a host that walked away or lost
 	# signal does not leave a dead entry sitting in the list.
+	var now: int = int(Time.get_unix_time_from_system())
 	var alive: Dictionary = {}
 	for k in _rooms.keys():
 		var r: Dictionary = _rooms[k]
@@ -751,6 +884,11 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 
 var _rooms_visible: bool = false
 var _rooms: Dictionary = {}      # code -> {code, mode, count, locked, t}
+var _ws: WebSocketPeer = null    # live signal line (wss), replaces slow polling
+var _ws_kind: String = ""         # "topic" or "lobby"
+var _ws_retry_at: float = 0.0
+var _ws_tries: int = 0
+var _ws_open_logged: bool = false
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
 
