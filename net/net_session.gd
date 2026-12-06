@@ -32,7 +32,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 25
+const ROOM_TTL: int = 18
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -503,11 +503,26 @@ func _publish_due() -> void:
 			if float(l.get("due", 0.0)) <= 0.0 or now < float(l["due"]):
 				continue
 			l["sent"] = true
+			l["sent_at"] = now / 1000.0
+			l["knocks"] = int(l.get("knocks", 0)) + 1
 			_publish_raw("offer|%s|%d|%s" % [tag, int(l["id"]), _pack({"s": l["sdp"], "c": l["cands"]})])
+		# Watchdog: an offer that never drew an answer is repeated, because a single
+		# relay hop dropping one message used to read as "no answer yet".
+		for tag in _links.keys():
+			var w: Dictionary = _links[tag]
+			if not bool(w.get("sent", false)) or bool(w.get("answered", false)):
+				continue
+			if int(w.get("knocks", 0)) >= 3:
+				continue
+			if (now / 1000.0) - float(w.get("sent_at", 0.0)) < 5.0:
+				continue
+			w["sent"] = false
+			w["due"] = now + 50.0
 	elif role == "client":
 		if _client_due > 0.0 and now >= _client_due:
 			_client_due = -1.0
-			_publish_raw("answer|%s|%s" % [own_tag, _pack({"s": _sdp, "c": _cands})])
+			var ans: String = "answer|%s|%s" % [own_tag, _pack({"s": _sdp, "c": _cands})]
+			_publish_raw(ans)
 			status.emit("HANDSHAKE SENT  ·  CONNECTING...")
 
 
@@ -563,6 +578,8 @@ func _tick_ws() -> void:
 			var msg: Dictionary = parsed
 			if str(msg.get("event", "")) != "message":
 				continue
+			if not _fresh_msg(msg):
+				continue
 			if _ws_kind == "lobby":
 				_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
 			else:
@@ -571,15 +588,15 @@ func _tick_ws() -> void:
 	elif st == WebSocketPeer.STATE_CLOSED:
 		var now: float = Time.get_ticks_msec() / 1000.0
 		if _ws_retry_at <= 0.0:
-			_ws_retry_at = now + 1.5
+			_ws_retry_at = now + minf(1.5 + float(_ws_tries) * 0.8, 6.0)
 		elif now >= _ws_retry_at:
 			_ws_retry_at = 0.0
 			_ws_tries += 1
-			if _ws_tries > 5:
-				# Give up on the live line; the slow HTTP poll takes over so the
-				# handshake still happens, just a couple of seconds later.
-				_ws = null
-				return
+			if _ws_tries > 8:
+				# A signal line that keeps dying still gets retried, just slowly: the
+				# HTTP poll is already covering delivery, and a fresh socket often
+				# works again once the radio settles.
+				_ws_tries = 8
 			var keep: String = _ws_kind
 			_ws = WebSocketPeer.new()
 			_ws.connect_to_url(_ws_url(), TLSOptions.client())
@@ -624,12 +641,12 @@ func _tick_join_watch() -> void:
 	if _join_at <= 0.0 or _conn != null or _client_due > 0.0:
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
-	if _poll_active and now - _join_at > 8.0 and _join_tries < 2:
+	if _poll_active and now - _join_at > 5.0 and _join_tries < 5:
 		_join_tries += 1
 		_join_at = now
-		status.emit("NO ANSWER YET - ASKING AGAIN")
+		status.emit("ASKING THE HOST  ·  TRY %d" % (_join_tries + 1))
 		_publish_raw("join|%s|%s" % [own_tag, join_password])
-	if now - _join_at > 16.0 and _join_tries >= 2:
+	if now - _join_at > 40.0 and _join_tries >= 5:
 		_join_at = 0.0
 		_poll_active = false
 		failed.emit("NO ANSWER - HOST MAY BE IN A MENU")
@@ -688,8 +705,7 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 func _tick_poll() -> void:
 	if not _poll_active:
 		return
-	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
-		return
+
 	if role != "host" and int(Time.get_unix_time_from_system()) > _deadline:
 		_poll_active = false
 		failed.emit("ROOM %s NOT FOUND" % room_code)
@@ -699,7 +715,8 @@ func _tick_poll() -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
 		return
-	_poll_at = now + 4.0
+	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+	_poll_at = now + (7.0 if ws_live else 3.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -719,8 +736,24 @@ func _on_poll_done(_result: int, code: int, _headers: PackedStringArray, body: P
 		var msg: Dictionary = parsed
 		if str(msg.get("event", "")) != "message":
 			continue
+		if not _fresh_msg(msg):
+			continue
 		_since = maxi(_since, int(msg.get("time", _since)) + 1)
 		_net_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
+
+
+func _fresh_msg(msg: Dictionary) -> bool:
+	var id: String = str(msg.get("id", ""))
+	if id == "":
+		return true
+	if _seen.has(id):
+		return false
+	_seen[id] = 1
+	if _seen.size() > 240:
+		var keys: Array = _seen.keys()
+		for i in range(mini(80, keys.size())):
+			_seen.erase(keys[i])
+	return true
 
 
 func _net_msg(payload: String, t: int = 0) -> void:
@@ -808,7 +841,7 @@ func _tick_lobby(delta: float) -> void:
 	if role == "host" and room_code != "":
 		_heart_at -= delta
 		if _heart_at <= 0.0:
-			_heart_at = 8.0
+			_heart_at = 6.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			if _outbox.is_empty() and _lpost.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED and Time.get_ticks_msec() / 1000.0 - _post_at > 2.0:
 				_lpost.request(RELAY + "/" + LOBBY_TOPIC, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
@@ -832,6 +865,8 @@ func _on_lobby_done(_result: int, code: int, _headers: PackedStringArray, body: 
 			continue
 		var msg: Dictionary = parsed
 		if str(msg.get("event", "")) != "message":
+			continue
+		if not _fresh_msg(msg):
 			continue
 		_lobby_since = maxi(_lobby_since, int(msg.get("time", _lobby_since)) + 1)
 		_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
@@ -889,6 +924,7 @@ var _ws_kind: String = ""         # "topic" or "lobby"
 var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
 var _ws_open_logged: bool = false
+var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
 
@@ -1015,6 +1051,18 @@ func _model_yaw(body: Node3D) -> float:
 		return body.rotation.y
 	var b: Basis = model.global_transform.basis
 	return atan2(b.z.x, b.z.z)
+
+
+func signal_state() -> String:
+	# Readable in a phone screenshot: which pipe is carrying the handshake right now.
+	if _ws == null:
+		return "HTTP"
+	var st: int = _ws.get_ready_state()
+	if st == WebSocketPeer.STATE_OPEN:
+		return "LIVE"
+	if st == WebSocketPeer.STATE_CONNECTING:
+		return "CONN"
+	return "RETRY"
 
 
 func _skin_id() -> String:

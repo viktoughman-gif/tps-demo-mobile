@@ -59,9 +59,10 @@ func _room_line() -> String:
 	if str(net.get("transport")) != "webrtc":
 		return ""
 	var pw: String = str(net.get("room_password"))
-	return "\nROOM %s  %d/%d%s" % [
+	var sig: String = str(net.call("signal_state"))
+	return "\nROOM %s  %d/%d%s  SIG %s" % [
 		str(net.get("room_code")), int(net.call("player_count")), 4,
-		"  CODE " + pw if pw != "" else ""
+		"  CODE " + pw if pw != "" else "", sig
 	]
 
 
