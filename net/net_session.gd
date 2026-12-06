@@ -33,7 +33,7 @@ const RELAY: String = "https://ntfy.sh"
 const LOBBY_TOPIC: String = "tps2p-lobby-v2"
 const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
-const ROOM_TTL: int = 120
+const ROOM_TTL: int = 720
 const STUN_SERVERS: Array = [
 	"stun:stun.l.google.com:19302",
 	"stun:stun1.l.google.com:19302",
@@ -883,6 +883,7 @@ func _tick_join_watch() -> void:
 		_join_tries += 1
 		_join_at = now
 		_dq("KR%d" % _join_tries)
+		_drop_stale_knocks()
 		_publish_raw("join|%s|%s" % [own_tag, join_password])
 		return
 	# Graduated knocks. The relay grants sixty publishes per five minutes per
@@ -890,6 +891,11 @@ func _tick_join_watch() -> void:
 	# five seconds spent the whole budget and starved the room adverts, which
 	# is why rooms stopped showing up at all.
 	var gap: float = [5.0, 9.0, 14.0, 22.0, 32.0][mini(_join_tries, 4)]
+	if now < _post_block_at:
+		# Refused by the relay: every extra knock today costs a message from a two
+		# hundred and fifty per twelve hours budget, so wait instead of retrying.
+		status.emit("RELAY LIMIT  ·  WAITING FOR THE WINDOW")
+		return
 	if _poll_active and now - _join_at > gap and _join_tries < 5:
 		_join_tries += 1
 		_join_at = now
@@ -922,6 +928,15 @@ func _publish_raw(body: String) -> void:
 	var kind: String = body.split("|")[0]
 	_dq("Q" + kind.substr(0, 4))
 	_outbox.append(body)
+
+
+func _drop_stale_knocks() -> void:
+	var keep: Array = []
+	for m in _outbox:
+		if not str(m).begins_with("join|"):
+			keep.append(m)
+	if keep.size() != _outbox.size():
+		_outbox = keep
 
 
 func _flush_outbox() -> void:
@@ -998,8 +1013,7 @@ func _tick_poll() -> void:
 	# the advert that makes the room visible. Thirty seconds while the line is
 	# open, ten while it is down: still inside the budget with a guest on the
 	# same public IP, and the knock is answered by the push channel anyway.
-	var want_knock: bool = (role == "host" and _links.is_empty()) or (role == "client" and not joined_flag)
-	_poll_at = now + ((12.0 if (not ws_live or want_knock) else 30.0))
+	_poll_at = now + (30.0 if ws_live else 10.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1183,7 +1197,7 @@ func _tick_lobby(delta: float) -> void:
 			# room created five minutes ago becomes invisible. One advert covers
 			# every phone that reads the board, and three per five minutes is
 			# nothing like the old twelve-second scan.
-			_heart_at = 60.0
+			_heart_at = 480.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
