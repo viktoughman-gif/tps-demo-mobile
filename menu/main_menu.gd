@@ -6,7 +6,7 @@ extends Control
 signal replace_main_scene(resource: PackedScene)
 signal quit
 
-const LEVEL_SCENE: String = "res://level/level.tscn"
+const LEVEL_SCENE: String = "res://levels/demo.tscn"
 const SANDBOX_SCENE: String = "res://sandbox/sandbox.tscn"
 const ROLL_SCENE: String = "res://roll/roll.tscn"
 const CHAT_SCENE: String = "res://chat/chat.tscn"

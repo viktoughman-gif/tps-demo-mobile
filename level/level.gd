@@ -80,6 +80,13 @@ func _on_joined() -> void:
 			body.global_transform = mark.global_transform
 
 
+func local_body() -> Node3D:
+	var b: Variant = Net.get("_local_player")
+	if b != null and is_instance_valid(b):
+		return b as Node3D
+	return spawned_nodes.get_node_or_null(str(Net.local_id)) as Node3D
+
+
 # The level does not own the camera. A stand-in rig was added here while the demo
 # level's own script was not running (it shipped inside the downloaded pack), and
 # it kept taking the view back every frame - which is why first person in this

@@ -185,7 +185,7 @@ func _ready() -> void:
 			var scenes: Dictionary = {
 				"sandbox": "res://sandbox/sandbox.tscn",
 				"roll": "res://roll/roll.tscn",
-				"level": "res://level/level.tscn",
+				"level": "res://levels/demo.tscn",
 			}
 			if scenes.has(auto):
 				get_tree().change_scene_to_file(str(scenes[auto]))

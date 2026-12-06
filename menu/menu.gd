@@ -3,7 +3,7 @@ extends Node
 
 signal replace_main_scene
 
-const LEVEL_PATH: String = "res://level/level.tscn"
+const LEVEL_PATH: String = "res://levels/demo.tscn"
 
 var peer: MultiplayerPeer = OfflineMultiplayerPeer.new()
 

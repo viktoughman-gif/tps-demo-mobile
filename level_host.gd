@@ -21,7 +21,7 @@ const MIRRORS: Array[String] = [
 	"https://gh-proxy.com/https://github.com/viktoughman-gif/tps-level-host/raw/main/level.pck",
 ]
 const LOCAL_PATH: String = "user://level.pck"
-const SCENE_PATH: String = "res://level/level.tscn"
+const SCENE_PATH: String = "res://levels/demo.tscn"
 # The pack carries geometry and textures only. The scene and its script ship in the
 # build itself, because a mounted pack overrides the build's files: every fix made
 # to level.gd in the app was silently replaced by whatever copy sat inside the
