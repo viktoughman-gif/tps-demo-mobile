@@ -54,7 +54,9 @@ func replace_main_scene(resource: PackedScene) -> void:
 func change_scene_to_packed(resource: PackedScene) -> void:
 	var node: Node = resource.instantiate()
 	for child in get_children():
-		if child == loading_layer:
+		# Both overlays must survive the swap: the readout was being freed right
+		# here, which is why the panel never appeared on the phones.
+		if child == loading_layer or child == where_layer:
 			continue
 		remove_child(child)
 		child.queue_free()
