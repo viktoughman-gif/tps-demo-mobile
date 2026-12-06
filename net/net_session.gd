@@ -1560,8 +1560,22 @@ func _on_peer_disconnected(id: int) -> void:
 		status.emit("PLAYER %d LEFT" % id)
 
 
+var _rejoin_left: int = 3
+
+
 func _host_gone() -> void:
+	# A WebRTC channel that drops mid-match used to end the session: the guest went
+	# solo while the host was still playing. The room code is still known, so try to
+	# walk back into the same room first and only fall back to solo when that fails
+	# three times.
 	if _host_gone_flag:
+		return
+	var code: String = room_code
+	var pw: String = join_password
+	if code.length() >= 6 and _rejoin_left > 0 and role == "client":
+		_rejoin_left -= 1
+		status.emit("LINK DROPPED  ·  REJOINING %s (%d)" % [code, _rejoin_left])
+		start_join(code, pw)
 		return
 	reset()
 	_host_gone_flag = true
@@ -1580,6 +1594,7 @@ func _net_mode(mode: String, slot: int = 0) -> void:
 	my_slot = slot
 	mode_id = mode
 	joined_flag = true
+	_rejoin_left = 3
 	# The scene is usually built before this packet lands, so the body was created
 	# with the id the peer had at that moment - for a guest that is still 1. Left
 	# alone, the controller never owns it: no camera and no touch controls, while
@@ -1607,8 +1622,8 @@ func register_stage(stage: Node) -> void:
 
 func register_player(player: Node3D) -> void:
 	_local_player = player
-	if player != null and is_instance_valid(player):
-		_attach_bar(player, local_id)
+	# No bar on our own body: it sits in the exact spot the camera hangs off, so it
+	# filled the middle of the screen with a yellow stripe. Own health is on the readout.
 	# The body may have been built before this peer's id was known, so claim it now.
 	if player != null and is_instance_valid(player):
 		if int(player.get("player_id")) != local_id:
