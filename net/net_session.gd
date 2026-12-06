@@ -110,7 +110,7 @@ var _local_player: Node3D = null
 # through _ready there is no body and no camera, and the last marker names the
 # step that never finished.
 var boot_log: Array[String] = []
-const BUILD: String = "watchdog-1"
+const BUILD: String = "demo-scene-2"
 
 func boot(step: String) -> void:
 	boot_log.append(step)
