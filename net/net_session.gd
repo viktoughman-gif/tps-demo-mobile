@@ -681,6 +681,8 @@ func _ws_url() -> String:
 
 func open_signal_line(kind: String) -> void:
 	_ws_kind = kind
+	_ws_msgs = 0
+	_ws_last_at = 0
 	_ws_tries = 0
 	_ws_open_logged = false
 	_ws_retry_at = 0.0
@@ -706,6 +708,16 @@ func _tick_ws() -> void:
 		return
 	_ws.poll()
 	var st: int = _ws.get_ready_state()
+	# A socket can stay OPEN while the phone's radio has stopped delivering: the
+	# host then sits deaf and every guest knocks into a void. A line that was
+	# carrying messages and goes quiet is cycled instead of trusted.
+	if st == WebSocketPeer.STATE_OPEN and _ws_msgs > 0 and _ws_last_at > 0:
+		if Time.get_ticks_msec() - _ws_last_at > 45000:
+			_dq("WSQ")
+			_ws_last_at = 0
+			_ws_msgs = 0
+			_ws.close()
+			return
 	if st == WebSocketPeer.STATE_OPEN:
 		if _ws_tries < 0:
 			pass
@@ -727,6 +739,8 @@ func _tick_ws() -> void:
 				continue
 			if not _fresh_msg(msg):
 				continue
+			_ws_last_at = Time.get_ticks_msec()
+			_ws_msgs += 1
 			if _ws_kind == "lobby":
 				_lobby_msg(str(msg.get("message", "")), int(msg.get("time", 0)))
 			else:
@@ -909,8 +923,14 @@ func _tick_poll() -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < _poll_at:
 		return
-	var ws_live: bool = _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_poll_at = now + (30.0 if ws_live else 4.0)
+	var ws_live: bool = (_ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+		and _ws_kind == "topic" and _ws_msgs > 0
+		and Time.get_ticks_msec() - _ws_last_at < 45000)
+	# An open socket that has never delivered anything is not coverage: knock
+	# answering cannot wait for it. Thirteen seconds is the guarantee, and it
+	# still leaves room for two phones behind one public IP inside the relay's
+	# sixty-requests-per-five-minutes budget.
+	_poll_at = now + (30.0 if ws_live else 13.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1056,7 +1076,7 @@ func _tick_lobby(delta: float) -> void:
 		if _heart_at <= 0.0:
 			# The relay allows sixty publishes per five minutes per public IP and
 			# both phones share one, so the advert is a lease, not a drumbeat.
-			_heart_at = 25.0
+			_heart_at = 32.0
 			var body: String = "room|%s|%s|%d|%d" % [room_code, mode_id, player_count(), 1 if room_password != "" else 0]
 			# The board post has its own request object, so it does not have to wait
 			# for the room outbox: gating it on that meant a host stopped advertising
@@ -1080,7 +1100,7 @@ func _tick_lobby(delta: float) -> void:
 	if now < _lobby_at:
 		return
 	var lob_ws: bool = _ws != null and _ws_kind == "lobby" and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
-	_lobby_at = now + (30.0 if lob_ws else 5.0)
+	_lobby_at = now + (30.0 if lob_ws else 16.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1191,6 +1211,8 @@ var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
 var _ws_issued_at: float = 0.0
 var _ws_open_logged: bool = false
+var _ws_last_at: int = 0          # last message seen on the signal line
+var _ws_msgs: int = 0             # messages this socket delivered
 var _seen: Dictionary = {}        # msg id -> 1, stops a retried frame being handled twice
 var _lbye: String = ""           # room code we still have to withdraw
 var _lbye_at: float = 0.0
