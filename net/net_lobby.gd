@@ -21,6 +21,7 @@ var _pad_head: Label = null
 var _pad_slots: Label = null
 var _pad_text: String = ""
 var _pad_code: String = ""
+var _pad_mode: String = ""
 var _mode_id: String = ""
 var _mode_label: String = ""
 
@@ -210,7 +211,7 @@ func _on_rooms(rooms: Array) -> void:
 		b.add_theme_stylebox_override("hover", _box(Color(0.20, 0.22, 0.28, 1.0), Color(0.95, 0.55, 0.24, 0.95)))
 		b.add_theme_stylebox_override("pressed", _box(Color(0.95, 0.55, 0.24, 0.95), Color(1, 1, 1, 0.95)))
 		b.add_theme_stylebox_override("focus", _box(Color(0.10, 0.13, 0.18, 1.0), Color(0.85, 0.62, 0.28, 0.75)))
-		b.pressed.connect(func() -> void: _on_room_tap(code, locked))
+		b.pressed.connect(func() -> void: _on_room_tap(code, locked, mode))
 		_rooms_box.add_child(b)
 	if rooms.is_empty():
 		var hint: Label = Label.new()
@@ -237,10 +238,10 @@ func _on_host() -> void:
 	Net.start_host(_mode_id, pw)
 
 
-func _start_join(code: String, pw: String = "") -> void:
+func _start_join(code: String, pw: String = "", mode: String = "") -> void:
 	Net.scan_rooms(false)
 	_status.text = "JOINING..."
-	Net.start_join(code, pw)
+	Net.start_join(code, pw, mode)
 
 
 func _toggle_lock() -> void:
@@ -249,11 +250,12 @@ func _toggle_lock() -> void:
 	_lock.add_theme_color_override("font_color", Color(0.98, 0.76, 0.42) if _lock_on else Color(0.86, 0.90, 0.98))
 
 
-func _on_room_tap(code: String, locked: bool) -> void:
+func _on_room_tap(code: String, locked: bool, mode: String = "") -> void:
 	if not locked:
-		_start_join(code)
+		_start_join(code, "", mode)
 		return
 	_pad_code = code
+	_pad_mode = mode
 	_pad_text = ""
 	_pad_head.text = "THIS ROOM NEEDS ITS 4-DIGIT CODE"
 	_pad_slots.text = "_ _ _ _"
@@ -289,7 +291,7 @@ func _pad_press(d: String) -> void:
 	_pad_slots.text = slots
 	if _pad_text.length() == 4:
 		# Same feel as a phone verification code: the fourth digit submits itself.
-		_start_join(_pad_code, _pad_text)
+		_start_join(_pad_code, _pad_text, _pad_mode)
 
 
 func _on_status(text: String) -> void:

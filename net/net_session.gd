@@ -197,10 +197,10 @@ func start_host(mode: String, password: String = "") -> void:
 		_host_enet()
 
 
-func start_join(code: String = "", password: String = "") -> void:
+func start_join(code: String = "", password: String = "", mode: String = "") -> void:
 	reset()
 	role = "client"
-	mode_id = ""
+	mode_id = mode.to_lower()
 	join_password = password.strip_edges()
 	_join_tries = 0
 	_join_at = 0.0
@@ -251,6 +251,8 @@ func reset() -> void:
 	if _conn != null:
 		_conn.close()
 	_conn = null
+	if _rtc != null:
+		_rtc.close()
 	_rtc = null
 	_enet = null
 	if multiplayer.multiplayer_peer != null:
@@ -802,6 +804,10 @@ func _drop_link(tag: String) -> void:
 	var conn = l.get("conn")
 	if conn != null:
 		conn.close()
+	# Release the slot in the multi-peer too. Leaving it occupied burned one of the
+	# four ids on every reconnect until no room was left and ICE never restarted.
+	if _rtc != null:
+		_rtc.remove_peer(int(l.get("id", 0)))
 
 
 func _pack(blob: Dictionary) -> String:
@@ -963,6 +969,13 @@ func _on_peer_connected(id: int) -> void:
 
 func _on_peer_disconnected(id: int) -> void:
 	_drop_puppet(id)
+	if role == "host":
+		for tag in _links.keys():
+			if int(_links[tag].get("id", 0)) == id:
+				_drop_link(tag)
+				break
+		if _rtc != null:
+			_rtc.remove_peer(id)
 	if joined_flag:
 		status.emit("PLAYER %d LEFT" % id)
 
@@ -993,7 +1006,15 @@ func register_stage(stage: Node) -> void:
 
 func register_player(player: Node3D) -> void:
 	_local_player = player
+	# The body may have been built before this peer's id was known, so claim it now.
+	if player != null and is_instance_valid(player):
+		if int(player.get("player_id")) != local_id:
+			player.set("player_id", local_id)
 	_strip_sync()
+
+
+func is_local_body(node: Node) -> bool:
+	return node != null and _local_player == node
 
 
 func _strip_sync() -> void:

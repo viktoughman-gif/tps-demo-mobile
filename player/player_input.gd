@@ -165,18 +165,41 @@ const TP_FAR: float = 300.0
 @export var color_rect: ColorRect
 
 
+var _owned: bool = false
+
+
 func _ready() -> void:
 	add_to_group(&"player_input_sync")
-	if get_multiplayer_authority() == multiplayer.get_unique_id():
-		camera_camera.make_current()
-		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
-	else:
-		set_process(false)
-		set_process_input(false)
-		color_rect.hide()
+	_claim_if_mine()
+
+
+func _claim_if_mine() -> void:
+	# Ownership is re-checked every frame until it lands instead of being decided
+	# once in _ready. A body can enter the tree before Net knows which peer it
+	# belongs to (the id arrives over the network a frame later), and the first
+	# version then locked itself out for good: no camera, no input, in that scene
+	# only. Component behaves the same in every level now.
+	var body: Node = get_parent()
+	var mine: bool = get_multiplayer_authority() == multiplayer.get_unique_id()
+	var net: Node = get_node_or_null("/root/Net")
+	if not mine and net != null and net.has_method("is_local_body") and body != null:
+		mine = bool(net.call("is_local_body", body))
+	if not mine:
+		return
+	_owned = true
+	camera_camera.make_current()
+	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	set_process(true)
+	set_process_input(true)
 
 
 func _process(delta: float) -> void:
+	if not _owned:
+		_claim_if_mine()
+		if not _owned:
+			if color_rect != null:
+				color_rect.hide()
+			return
 	_update_recoil(delta)
 	motion = Vector2(
 			Input.get_action_strength(&"move_right") - Input.get_action_strength(&"move_left"),
@@ -847,6 +870,8 @@ func is_first_person() -> bool:
 
 
 func _input(input_event: InputEvent) -> void:
+	if not _owned:
+		return
 	if input_event is InputEventMouseMotion:
 		# On a touch device the mouse events are synthetic (emulated from touch),
 		# so they would rotate the camera while the stick is being dragged.
