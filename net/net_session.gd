@@ -243,6 +243,10 @@ func reset() -> void:
 	my_slot = 0
 	room_password = ""
 	join_password = ""
+	if _post != null and _post.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_post.cancel_request()
+	if _lpost != null and _lpost.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_lpost.cancel_request()
 	_outbox.clear()
 	_inflight = ""
 	_post_block_at = 0.0
@@ -384,12 +388,20 @@ func _make_conn(tag: String) -> WebRTCPeerConnection:
 
 
 func _free_id() -> int:
+	# The multi-peer keeps its own list of peer ids, and a drop does not always take
+	# effect at once. Only reading our own table meant a reconnect asked for an id
+	# the transport still owned, add_peer failed silently, and the guest waited
+	# forever for an offer that was never built.
+	var taken: Array = []
+	if _rtc != null:
+		for pid in _rtc.get_peers().keys():
+			taken.append(int(pid))
+	for k in _links.keys():
+		var lid: int = int(_links[k].get("id", 0))
+		if not taken.has(lid):
+			taken.append(lid)
 	for i in range(2, MAX_PLAYERS + 2):
-		var used: bool = false
-		for k in _links.keys():
-			if int(_links[k].get("id", 0)) == i:
-				used = true
-		if not used:
+		if not taken.has(i):
 			return i
 	return -1
 
@@ -412,7 +424,14 @@ func _on_join(tag: String) -> void:
 		failed.emit("WEBRTC UNAVAILABLE IN THIS BROWSER")
 		return
 	if _rtc.add_peer(conn, pid) != OK:
-		return
+		# A slot the transport has not released yet: evict it and try once more
+		# instead of dropping the knock on the floor in silence.
+		_rtc.remove_peer(pid)
+		if _rtc.add_peer(conn, pid) != OK:
+			conn.close()
+			_publish_raw("busy|" + tag)
+			status.emit("SLOT %d BUSY - ASK AGAIN" % pid)
+			return
 	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0, "sent": false}
 	_publish_raw("ack|%s" % tag)
 	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
@@ -792,6 +811,9 @@ func _net_msg(payload: String, t: int = 0) -> void:
 				_conn.add_ice_candidate(parts[3], int(parts[4]), parts[5])
 		elif kind == "ack":
 			status.emit("HOST ANSWERED  ·  NEGOTIATING...")
+		elif kind == "busy":
+			_join_at = 0.0
+			failed.emit("HOST IS RELEASING A SLOT - TAP THE ROOM AGAIN")
 		elif kind == "deny":
 			_join_at = 0.0
 			_poll_active = false
@@ -978,6 +1000,7 @@ func _on_peer_connected(id: int) -> void:
 
 
 func _on_peer_disconnected(id: int) -> void:
+	_peer_slot.erase(id)
 	_drop_puppet(id)
 	if role == "host":
 		for tag in _links.keys():

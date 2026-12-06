@@ -31,6 +31,12 @@ func _ready() -> void:
 	if multiplayer.is_server():
 		for child in robot_spawn_points.get_children():
 			spawn_robot(child)
+	# The scene ships with a static Camera3D marked current. It is the camera the
+	# level was framed with, not a gameplay one, and whenever the player camera
+	# failed to claim the view this is what everybody ended up looking at.
+	var static_cam: Camera3D = get_node_or_null("Camera3D")
+	if static_cam != null:
+		static_cam.current = false
 	randomize()
 	var spawn_points = player_spawn_points.get_children()
 	spawn_points.shuffle()

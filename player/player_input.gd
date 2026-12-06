@@ -182,8 +182,11 @@ func _claim_if_mine() -> void:
 	var body: Node = get_parent()
 	var mine: bool = get_multiplayer_authority() == multiplayer.get_unique_id()
 	var net: Node = get_node_or_null("/root/Net")
-	if not mine and net != null and net.has_method("is_local_body") and body != null:
-		mine = bool(net.call("is_local_body", body))
+	if not mine and net != null and body != null:
+		if int(net.get("local_id")) == int(body.get("player_id")):
+			mine = true
+		elif net.has_method("is_local_body") and bool(net.call("is_local_body", body)):
+			mine = true
 	if not mine:
 		return
 	_owned = true
