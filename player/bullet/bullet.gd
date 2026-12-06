@@ -10,6 +10,7 @@ static var POOL: Array = []
 const MAX_POOL: int = 6
 
 var time_alive: float = 5.0
+var shooter_id: int = 0
 var hit: bool = false
 
 @onready var animation_player: AnimationPlayer = $AnimationPlayer
@@ -80,7 +81,11 @@ func _physics_process(delta: float) -> void:
 	var col: KinematicCollision3D = move_and_collide(displacement)
 	if col:
 		var collider: Node3D = col.get_collider() as Node3D
-		if collider and collider.has_method(&"hit"):
+		if collider != null and collider.has_method(&"hit_by"):
+			# Damage goes through Net, which broadcasts it; calling hit_by locally on
+			# the shooter's peer means the health change is decided in one place.
+			collider.call(&"hit_by", shooter_id)
+		elif collider and collider.has_method(&"hit"):
 			collider.hit.rpc()
 		collision_shape.disabled = true
 		explode.rpc()

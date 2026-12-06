@@ -106,6 +106,11 @@ var _heart_at: float = 0.0
 
 var _stage: Node = null
 var _local_player: Node3D = null
+# Health lives on every peer, not on an authority: a hit is broadcast once and the
+# same numbers are applied everywhere, so the bars never disagree.
+const HP_MAX: int = 100
+const HP_HIT: int = 24
+var _hp: Dictionary = {}
 # Boot markers, newest last. Shown on the readout panel: when a scene dies halfway
 # through _ready there is no body and no camera, and the last marker names the
 # step that never finished.
@@ -118,6 +123,7 @@ func boot(step: String) -> void:
 		boot_log.remove_at(0)
 var _puppets: Dictionary = {}
 var _puppet_skin: Dictionary = {}
+var _puppet_aim: Dictionary = {}
 var _puppet_state: Dictionary = {}
 var _send_t: float = 0.0
 var _prop_t: float = 0.0
@@ -1601,6 +1607,8 @@ func register_stage(stage: Node) -> void:
 
 func register_player(player: Node3D) -> void:
 	_local_player = player
+	if player != null and is_instance_valid(player):
+		_attach_bar(player, local_id)
 	# The body may have been built before this peer's id was known, so claim it now.
 	if player != null and is_instance_valid(player):
 		if int(player.get("player_id")) != local_id:
@@ -1663,7 +1671,7 @@ func _process_state(delta: float) -> void:
 	var on_floor: bool = true
 	if _local_player.has_method("is_on_floor"):
 		on_floor = _local_player.call("is_on_floor")
-	rpc("_net_state", local_id, _local_player.global_position, yaw, speed, on_floor, _local_player.velocity.y, _skin_id())
+	rpc("_net_state", local_id, _local_player.global_position, yaw, speed, on_floor, _local_player.velocity.y, _skin_id(), _local_aiming())
 
 
 func _model_yaw(body: Node3D) -> float:
@@ -1697,6 +1705,120 @@ func signal_state() -> String:
 	return "RETRY"
 
 
+func _pose_aim(body: Node3D, aim: bool) -> void:
+	# The gun raise is an animation state, and a puppet never runs its own controller
+	# (no input, no authority), so the raise has to be sent as a flag and applied here.
+	var tree: AnimationTree = body.get_node_or_null("AnimationTree") as AnimationTree
+	if tree == null:
+		return
+	if bool(_puppet_aim.get(body.get_instance_id(), false)) == aim:
+		return
+	_puppet_aim[body.get_instance_id()] = aim
+	tree.set("parameters/aim/add_amount", 1.0 if aim else 0.0)
+	if aim:
+		tree.set("parameters/state/transition_request", "strafe")
+
+
+func send_damage(target: int, amount: int, by: int) -> void:
+	_apply_damage(target, amount, by)
+	if joined_flag:
+		rpc("_net_damage", target, amount, by)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _net_damage(target: int, amount: int, by: int) -> void:
+	_apply_damage(target, amount, by)
+
+
+func _apply_damage(target: int, amount: int, by: int) -> void:
+	var left: int = int(_hp.get(target, HP_MAX)) - amount
+	_hp[target] = maxi(0, left)
+	_paint_bar(target)
+	if left <= 0:
+		_respawn(target, by)
+
+
+func _find_body(id: int) -> Node3D:
+	if _local_player != null and is_instance_valid(_local_player) and int(_local_player.get("player_id")) == id:
+		return _local_player
+	if _puppets.has(id) and is_instance_valid(_puppets[id]):
+		return _puppets[id]
+	if _stage != null and is_instance_valid(_stage):
+		var holder: Node = _stage.get_node_or_null("SpawnedNodes")
+		if holder != null:
+			return holder.get_node_or_null(str(id)) as Node3D
+	return null
+
+
+func _respawn(target: int, by: int) -> void:
+	var body: Node3D = _find_body(target)
+	_hp[target] = HP_MAX
+	if body == null:
+		return
+	var marks: Array = []
+	if _stage != null and is_instance_valid(_stage):
+		var holder: Node = _stage.get_node_or_null("PlayerSpawnpoints")
+		if holder != null:
+			marks = holder.get_children()
+	var slot: int = target - 1
+	if target == int(local_id) and int(my_slot) > 0:
+		slot = int(my_slot)
+	if slot >= 0 and slot < marks.size():
+		body.global_position = (marks[slot] as Marker3D).global_position
+	body.set("velocity", Vector3.ZERO)
+	_paint_bar(target)
+	status.emit("PLAYER %d RESPAWNED" % target)
+
+
+func _attach_bar(body: Node3D, id: int) -> void:
+	if body == null or not is_instance_valid(body) or body.has_node("HpBar"):
+		return
+	var bar: MeshInstance3D = MeshInstance3D.new()
+	bar.name = "HpBar"
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.9, 0.075)
+	bar.mesh = quad
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.no_depth_test = true
+	mat.albedo_color = Color(0.35, 1.0, 0.45, 0.9)
+	bar.material_override = mat
+	bar.position = Vector3(0.0, 2.35, 0.0)
+	bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(bar)
+	if not _hp.has(id):
+		_hp[id] = HP_MAX
+	_paint_bar(id)
+
+
+func _paint_bar(id: int) -> void:
+	var body: Node3D = _find_body(id)
+	if body == null:
+		return
+	var bar: Node = body.get_node_or_null("HpBar")
+	if bar == null:
+		return
+	var frac: float = float(_hp.get(id, HP_MAX)) / float(HP_MAX)
+	(bar as Node3D).scale = Vector3(maxf(0.02, frac), 1.0, 1.0)
+	var mat: StandardMaterial3D = (bar as MeshInstance3D).material_override as StandardMaterial3D
+	if mat != null:
+		if frac > 0.6:
+			mat.albedo_color = Color(0.35, 1.0, 0.45, 0.9)
+		elif frac > 0.3:
+			mat.albedo_color = Color(1.0, 0.85, 0.3, 0.9)
+		else:
+			mat.albedo_color = Color(1.0, 0.3, 0.25, 0.9)
+
+
+func _local_aiming() -> bool:
+	if _local_player == null or not is_instance_valid(_local_player):
+		return false
+	var ctl: Node = _local_player.get_node_or_null("InputSynchronizer")
+	return bool(ctl.get("aiming")) if ctl != null else false
+
+
 func _skin_id() -> String:
 	return Skins.current
 
@@ -1726,7 +1848,7 @@ func _tick_puppets(delta: float) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String) -> void:
+func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String, aim: bool = false) -> void:
 	_peer_seen_at = Time.get_ticks_msec()
 	_peer_state_at[id] = _peer_seen_at
 	if id == local_id:
@@ -1734,12 +1856,22 @@ func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool,
 	var body: Node3D = _ensure_puppet(id)
 	if body == null:
 		return
-	_puppet_state[id] = {"pos": pos, "yaw": yaw, "speed": speed, "floor": on_floor, "vy": vy, "skin": skin}
+	_puppet_state[id] = {"pos": pos, "yaw": yaw, "speed": speed, "floor": on_floor, "vy": vy, "skin": skin, "aim": aim}
+	# The puppet's own controller never runs (it is not the owner), so the raised
+	# gun arm never appeared on the other screen. Drive the pose from the state.
+	if bool(_puppet_aim.get(id, false)) != aim:
+		_puppet_aim[id] = aim
+		var tree: AnimationTree = body.get_node_or_null("AnimationTree") as AnimationTree
+		if tree != null:
+			tree.set("parameters/aim/add_amount", 1.0 if aim else 0.0)
+			tree.set("parameters/state/transition_request", "strafe" if aim else "walk")
 	if body.global_position.distance_to(pos) > 4.0:
 		body.global_position = pos
 	if _puppet_skin.get(id, "") != skin:
 		_puppet_skin[id] = skin
 		Skins.apply(body, skin, false)
+	_pose_aim(body, aim)
+	_attach_bar(body, id)
 
 
 func _ensure_puppet(id: int) -> Node3D:
@@ -1947,7 +2079,57 @@ func _net_impact(pos: Vector3) -> void:
 	_spawn_impact_visual(pos)
 
 
+const IMPACT_SCENE_PATH: String = "res://enemies/red_robot/laser/impact_effect/impact_effect.tscn"
+var _impact_pool: Array = []
+
+
 func _spawn_impact_visual(pos: Vector3) -> void:
+	# The demo already has the right burst: five CPU emitters plus the animation that
+	# switches them on. Reusing it keeps the far side looking exactly like the shot,
+	# instead of the stand-in sphere that was only ever a placeholder.
+	var host: Node = _stage if (_stage != null and is_instance_valid(_stage)) else get_tree().current_scene
+	if host == null:
+		return
+	var node: Node3D = null
+	for candidate in _impact_pool:
+		if is_instance_valid(candidate) and not candidate.visible:
+			node = candidate
+			break
+	if node == null:
+		var scene: PackedScene = load(IMPACT_SCENE_PATH) as PackedScene
+		if scene == null:
+			return
+		node = scene.instantiate() as Node3D
+		host.add_child(node)
+		_impact_pool.append(node)
+		if _impact_pool.size() > 4:
+			var old: Variant = _impact_pool.pop_front()
+			if old != null and is_instance_valid(old):
+				(old as Node).queue_free()
+	node.global_position = pos
+	node.visible = true
+	if node.has_method("start"):
+		node.call("start")
+	_burst_light(node)
+
+
+func _burst_light(node: Node3D) -> void:
+	# The remote burst gets the same warm flash a local hit has, otherwise the far
+	# side reads as a flat sprite with no light in the room.
+	var light: OmniLight3D = node.get_node_or_null("NetFlash") as OmniLight3D
+	if light == null:
+		light = OmniLight3D.new()
+		light.name = "NetFlash"
+		light.omni_range = 7.0
+		light.shadow_enabled = false
+		light.light_color = Color(1.0, 0.82, 0.5)
+		node.add_child(light)
+	light.light_energy = 3.0
+	var tw: Tween = create_tween()
+	tw.tween_property(light, "light_energy", 0.0, 0.22)
+
+
+func _spawn_impact_placeholder(pos: Vector3) -> void:
 	# The round's own blast only exists on the peer that fired it, so the other side
 	# saw shots that did nothing. A short burst at the hit point is cheap enough to
 	# build at runtime and dies on its own.

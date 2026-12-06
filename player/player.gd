@@ -537,6 +537,7 @@ func _try_fire() -> void:
 	elif bullet.get_parent() == null:
 		bullet.arm()
 	get_parent().add_child(bullet, true)
+	bullet.set("shooter_id", int(player_id))
 	bullet.global_transform.origin = shoot_origin
 	# If we don't rotate the bullets there is no useful way to control the particles ..
 	bullet.look_at(shoot_origin + shoot_dir)
@@ -566,6 +567,16 @@ func shoot() -> void:
 @rpc("call_local")
 func hit() -> void:
 	add_camera_shake_trauma(0.0)
+
+
+func hit_by(by_id: int) -> void:
+	# A round from another player. The shoot and the hit both happen on the
+	# shooter's peer, so the health change is broadcast from there.
+	var net: Node = get_node_or_null("/root/Net")
+	if net != null and net.has_method("send_damage"):
+		net.send_damage(int(player_id), 24, by_id)
+	if net != null and net.has_method("local_body") and net.call("local_body") == self:
+		add_camera_shake_trauma(8.0)
 
 
 @rpc("call_local")
