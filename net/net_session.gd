@@ -988,6 +988,7 @@ func _tick_peer_watch() -> void:
 		_peer_slot.erase(int(id))
 		if _rtc != null:
 			_rtc.remove_peer(int(id))
+		_broadcast_peer_gone(int(id))
 		status.emit("PLAYER %d TIMED OUT" % int(id))
 
 
@@ -1257,11 +1258,33 @@ func _net_msg(payload: String, t: int = 0) -> void:
 			failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
 
 
+func _broadcast_peer_gone(id: int) -> void:
+	# Star again: guest A has no wire to guest B, so it only learns that B left if
+	# the host says so. Without this the departed guest stayed standing on every
+	# other screen, frozen at its last packet.
+	if id != HOST_ID and multiplayer.is_server() and multiplayer.get_peers().size() >= 1:
+		rpc("_net_peer_gone", id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _net_peer_gone(id: int) -> void:
+	if id == local_id:
+		return
+	_drop_puppet(id)
+	_hp.erase(id)
+	_peer_state_at.erase(id)
+	_puppet_skin.erase(id)
+	_puppet_aim.erase(id)
+	_puppet_state.erase(id)
+	status.emit("PLAYER %d LEFT" % id)
+
+
 func _drop_link(tag: String) -> void:
 	var l: Dictionary = _links.get(tag, {})
 	if l.is_empty():
 		return
 	_links.erase(tag)
+	var gone: int = int(l.get("id", 0))
 	var conn = l.get("conn")
 	if conn != null:
 		conn.close()
@@ -1269,6 +1292,8 @@ func _drop_link(tag: String) -> void:
 	# four ids on every reconnect until no room was left and ICE never restarted.
 	if _rtc != null:
 		_rtc.remove_peer(int(l.get("id", 0)))
+	if gone > 0:
+		_broadcast_peer_gone(gone)
 
 
 func _pack(blob: Dictionary) -> String:
@@ -1901,7 +1926,26 @@ func _physics_process(delta: float) -> void:
 	_tick_puppets(delta)
 
 
+var _puppet_last: Dictionary = {}
+
+
 func _tick_puppets(delta: float) -> void:
+	# Belt and braces for the notification path: if a guest's packets stop arriving
+	# for a while (host crashed the link, relay ate the farewell), the body is
+	# removed here too instead of becoming furniture.
+	if role == "client":
+		var now: int = Time.get_ticks_msec()
+		for id in _puppet_last.keys():
+			if int(id) == HOST_ID:
+				continue
+			if now - int(_puppet_last[id]) > 20000 and _puppets.has(int(id)):
+				_drop_puppet(int(id))
+				_hp.erase(int(id))
+				_puppet_skin.erase(int(id))
+				_puppet_aim.erase(int(id))
+				_puppet_state.erase(int(id))
+				_puppet_last.erase(id)
+				status.emit("PLAYER %d LOST" % int(id))
 	if not joined_flag:
 		return
 	var w: float = clampf(delta * 12.0, 0.0, 1.0)
@@ -1933,6 +1977,7 @@ func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool,
 	if body == null:
 		return
 	_puppet_state[id] = {"pos": pos, "yaw": yaw, "speed": speed, "floor": on_floor, "vy": vy, "skin": skin, "aim": aim}
+	_puppet_last[id] = Time.get_ticks_msec()
 	if body.global_position.distance_to(pos) > 4.0:
 		body.global_position = pos
 	if _puppet_skin.get(id, "") != skin:
