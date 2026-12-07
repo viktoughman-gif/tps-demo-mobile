@@ -166,6 +166,9 @@ const TP_FAR: float = 300.0
 
 
 var _owned: bool = false
+# A level can borrow the viewport camera (the roll course follows its own prop down
+# the chute). While that is on, this body must stop reclaiming the view every frame.
+var cam_yield: bool = false
 
 
 func _ready() -> void:
@@ -228,7 +231,7 @@ func _process(delta: float) -> void:
 	# viewport back from the first-person camera every frame and the toggle did
 	# nothing at all - it looked like first person was broken in the demo level
 	# only because that is the level people actually play.
-	if not first_person and not _fp_exiting and camera_camera != null and not camera_camera.is_current():
+	if not cam_yield and not first_person and not _fp_exiting and camera_camera != null and not camera_camera.is_current():
 		camera_camera.make_current()
 	_update_recoil(delta)
 	motion = Vector2(

@@ -11,9 +11,8 @@ func _ready() -> void:
 	add_child(scene)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	scene.set("_state", "prepare")
+	scene.set("_state", "select")
 	scene.set("_armed", 0)
-	scene.set("_drop_point", Vector3(0.0, 9.2 + 2.6, 0.35))
 	scene.call("_drop_all")
 	var racers: Array = scene.get("_racers")
 	body = racers[0]["body"]

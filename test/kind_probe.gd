@@ -9,12 +9,12 @@ func _ready() -> void:
 		add_child(scene)
 		await get_tree().process_frame
 		await get_tree().process_frame
-		var rec: Dictionary = scene.call("_add_racer", "P", kind, Vector3(0.0, 12.5 + 14.0, 0.55))
+		var rec: Dictionary = scene.call("_add_racer", "P", kind, scene.call("_start_point", 0))
 		var body: RigidBody3D = rec["body"]
 		var t: float = 0.0
 		var tick: float = 0.0
 		var line: String = "%s:" % kind
-		while t < 6.0:
+		while t < 9.0:
 			await get_tree().physics_frame
 			var d: float = get_physics_process_delta_time()
 			t += d

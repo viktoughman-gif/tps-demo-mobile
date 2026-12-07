@@ -33,11 +33,21 @@ const TABLE_DROP: float = 0.0
 # The tilt starts behind the release point, so a prop that bounces *backwards* still
 # lands on a slope and rolls forward again instead of settling on a flat shelf.
 const TABLE_BACK_Z: float = 0.0
-# Release speed. "Drag to aim, release to drop" means the release is a throw, not a
-# still drop: without a push, a prop released dead centre on a flat deck stays there
-# forever, because gravity alone has no horizontal component to start it moving.
-const THROW_SPEED: float = 4.2
-const SLOPE_END_Z: float = 9.2
+# No push at all: the prop is set down on the top of the chute and gravity walks it
+# down the ramp. Anything else is a force the player did not apply.
+const THROW_SPEED: float = 0.0
+# The descent is a real chute now: a straight 45-degree slide off the bank, then a
+# short radius that flattens it onto the run. A quarter-ellipse starting at a vertical
+# face meant every prop had to be dropped out of the sky onto a cliff - which is what
+# read as "it got smashed onto the floor" instead of "it came down the ramp".
+const SLOPE_END_Z: float = 14.0
+const CHUTE_A: float = 0.7853982
+const CHUTE_RAMP_END_Z: float = 11.44
+const CHUTE_BLEND_R: float = 3.62
+const CHUTE_JOIN_Y: float = 1.06
+# Where a prop is set down: on the ramp itself, a hand's width below the bank edge.
+const START_Z: float = 0.55
+const START_CLEAR: float = 1.55
 const SLOPE_DROP: float = 12.5
 const RUN_END_Z: float = 62.0
 const HALF_W: float = 5.4
@@ -45,7 +55,6 @@ const PLATFORM_Z: float = -18.0
 
 const ROUNDS: int = 5
 const AI_COUNT: int = 3
-const DROP_HEIGHT: float = 14.0
 
 const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
 
@@ -73,8 +82,6 @@ var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
 var _marker: Node3D = null
-var _ghost: Node3D = null
-var _ghost_kind: String = ""
 var _drop_point: Vector3 = Vector3.ZERO
 var _track_physics: PhysicsMaterial = null
 
@@ -82,10 +89,7 @@ var _round: int = 0
 var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
-var _carousel: float = 0.0
 var _swipe: float = 0.0
-var _arrow_l: Button = null
-var _arrow_r: Button = null
 var _round_items: Array = []
 const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
@@ -94,11 +98,6 @@ var _racers: Array = []
 var _ai_picks: Array = []
 var _end_delay: float = 0.0
 var _restart_lock: float = 0.0
-var _lift_held: bool = false
-var _lift_body: StaticBody3D = null
-var _lift_holder: Node3D = null
-var _lift_paint: StandardMaterial3D = null
-var _lift_label: Label3D = null
 
 var _hud: CanvasLayer = null
 var _round_label: Label = null
@@ -126,7 +125,6 @@ func _ready() -> void:
 	Net.register_stage(self)
 	if Net.has_signal("roll_state"):
 		Net.roll_state.connect(_on_remote_roll)
-	_build_lift()
 	_start_round()
 
 
@@ -223,20 +221,18 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 
 
 func _surface_y(z: float) -> float:
-	# Height of the running surface: plateau, then a short flat table, then the arc,
-	# then the run. The table matters: a prop dropped straight onto a 70-degree arc
-	# just skids down it, whatever its bounce, because the contact normal points
-	# downhill. On flat ground the same prop clears the surface and the bounce reads.
-	if z <= TABLE_BACK_Z:
+	# Height of the running surface: bank, straight ramp, blending radius, run.
+	if z <= SLOPE_START_Z:
 		return TOP_Y
-	var r: float = SLOPE_END_Z - SLOPE_START_Z
 	if z >= SLOPE_END_Z:
 		return 0.0
-	var t: float = 1.0 - (z - SLOPE_START_Z) / r
-	var start: float = TOP_Y - TABLE_DROP
-	# Dropping start over SLOPE_END_Z of horizontal means an ellipse, not a circle:
-	# steep where it matters (the lip) and still curving out at the bottom.
-	return start - start * sqrt(maxf(0.0, 1.0 - t * t))
+	# Straight 45-degree ramp off the top of the bank.
+	if z <= CHUTE_RAMP_END_Z:
+		return TOP_Y - (z - SLOPE_START_Z)
+	# A short radius that turns the ramp into the flat run, so nothing kinks.
+	var sin_th: float = 0.7071068 - (z - CHUTE_RAMP_END_Z) / CHUTE_BLEND_R
+	var th: float = asin(clampf(sin_th, -1.0, 1.0))
+	return CHUTE_JOIN_Y + CHUTE_BLEND_R * (0.7071068 - cos(th))
 
 
 func _build_track() -> void:
@@ -255,7 +251,6 @@ func _build_track() -> void:
 	_build_side_wall(1.0)
 	_build_side_wall(-1.0)
 	_build_end_barrier()
-	_build_bumpers()
 
 	# Ground below and around the track, so the sides never read as empty void.
 	var ground: StaticBody3D = StaticBody3D.new()
@@ -412,9 +407,9 @@ func _build_side_wall(side: float) -> void:
 	# ended up off the course, and the solver has to guess which side it is on.
 	var shape: CollisionShape3D = CollisionShape3D.new()
 	var slab: BoxShape3D = BoxShape3D.new()
-	slab.size = Vector3(0.30, TOP_Y + 5.0, RUN_END_Z + 0.6 - PLATFORM_Z)
+	slab.size = Vector3(0.30, 21.0, RUN_END_Z + 0.6 - PLATFORM_Z)
 	shape.shape = slab
-	shape.position = Vector3(side * (HALF_W + 0.03), TOP_Y * 0.5 - 1.5, (RUN_END_Z + 0.6 + PLATFORM_Z) * 0.5)
+	shape.position = Vector3(side * (HALF_W + 0.03), 5.0, (RUN_END_Z + 0.6 + PLATFORM_Z) * 0.5)
 	body.add_child(shape)
 	add_child(body)
 
@@ -453,47 +448,6 @@ func _build_end_barrier() -> void:
 	shape.shape = box
 	body.add_child(shape)
 	add_child(body)
-
-
-func _build_bumpers() -> void:
-	# Traffic cones down the run. A wide empty lane rolls the prop in a straight line
-	# and nothing ever happens; these give it something to ricochet off, and the
-	# staggered spacing keeps it from being a slalom you can learn once.
-	var spots: Array = [
-		[15.0, -2.9], [19.5, 2.7], [24.0, 3.1], [28.5, -3.0],
-		[33.0, 2.8], [37.5, -2.6], [41.0, 3.2], [45.5, -2.4],
-		[50.0, 2.9], [54.5, -3.1], [59.0, 2.2]
-	]
-	var cone_mat: StandardMaterial3D = _track_material(Color(0.95, 0.42, 0.12), 0.7)
-	for spot in spots:
-		var z: float = float(spot[0])
-		var x: float = float(spot[1])
-		var body: StaticBody3D = StaticBody3D.new()
-		body.collision_layer = 1
-		body.collision_mask = 0
-		body.position = Vector3(x, 0.40, z)
-		var physics: PhysicsMaterial = PhysicsMaterial.new()
-		physics.friction = 0.05
-		physics.bounce = 0.45
-		body.physics_material_override = physics
-		var visual: MeshInstance3D = MeshInstance3D.new()
-		var mesh: CylinderMesh = CylinderMesh.new()
-		mesh.top_radius = 0.07
-		mesh.bottom_radius = 0.34
-		mesh.height = 0.9
-		visual.mesh = mesh
-		visual.material_override = cone_mat
-		visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		body.add_child(visual)
-		var shape: CollisionShape3D = CollisionShape3D.new()
-		# A round bumper, not a box: a cylinder edge catches the prop head-on and eats
-		# every m/s it arrived with, which reads as "it hit a wall and died". A sphere
-		# deflects it sideways and keeps the run going.
-		var dome: SphereShape3D = SphereShape3D.new()
-		dome.radius = 0.32
-		shape.shape = dome
-		body.add_child(shape)
-		add_child(body)
 
 
 func _build_marks() -> void:
@@ -761,40 +715,43 @@ func _apply_item_set() -> void:
 
 
 func _update_cards() -> void:
-	# A gallery strip, not five panels nailed in the air: the current card sits in the
-	# middle and its neighbours peek in from either side. Moving between cards is a
-	# slide, so browsing reads as scrolling a shelf instead of teleporting.
+	# A plain row, all five at full size, each one a launch button. Browsing a carousel
+	# to "choose a spot" was three gestures to do one thing; tapping the card you want
+	# now puts it on the ramp in the same frame.
 	if _shelf_root == null:
 		return
-	# Cards sit on a shallow arc in front of the player, and the one at the centre is
-	# magnified while its neighbours shrink away - the dock behaviour, not a row of
-	# panels standing in the air.
-	var radius: float = 4.6
-	var spread: float = 0.34
-	var centre: Vector3 = Vector3(0.0, TOP_Y + 1.95, -3.2)
+	var picking: bool = _state == "select"
+	var n: int = maxi(1, _round_items.size())
+	var radius: float = 6.2
+	var spread: float = 0.21
+	# Above the robots' heads: at chest height the middle card sat behind the CPU that
+	# stands on the bank and could not be tapped.
+	var centre: Vector3 = Vector3(0.0, TOP_Y + 3.05, -4.8)
 	for kind in ITEMS:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
-		if holder == null or not holder.visible:
+		if holder == null:
 			continue
 		var slot: int = _round_items.find(str(kind))
-		var d: float = float(slot) - _carousel
+		holder.visible = picking and slot >= 0
+		if not holder.visible:
+			continue
+		var d: float = float(slot) - float(n - 1) * 0.5
 		var ang: float = d * spread
 		holder.position = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
-		# Magnification follows distance from the centre, so the card grows as it slides
-		# in rather than switching size at the end of the slide.
-		var sc: float = 1.0 / (1.0 + 0.52 * absf(d))
-		holder.scale = Vector3(sc, sc, sc)
-		# The whole card turns to face the camera, plate, model and label together. With
-		# only the plate billboarded, the plate rotated on its own and covered the prop
-		# standing in front of it - which is why models disappeared mid-slide.
+		holder.scale = Vector3(0.82, 0.82, 0.82)
+		# The whole card turns to face the camera, plate, model and label together: a
+		# separately billboarded plate rotates on its own and hides the prop in front
+		# of it, which is what made models vanish.
 		var cam: Camera3D = get_viewport().get_camera_3d()
 		if cam != null:
 			var to_cam: Vector3 = cam.global_position - holder.position
 			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
-		holder.visible = absf(d) <= 2.35
 		var mat: StandardMaterial3D = holder.get_meta(&"card_mat", null) as StandardMaterial3D
 		if mat != null:
-			mat.albedo_color = Color(1, 1, 1, clampf(1.0 - 0.38 * absf(d), 0.12, 1.0))
+			mat.albedo_color = Color(1, 1, 1, 1)
+	if _marker != null:
+		_marker.visible = picking
+		_place_marker()
 
 
 func _rotate_items() -> void:
@@ -814,7 +771,7 @@ func _place_marker() -> void:
 	# Fit the hoop to the prop's own footprint: a fixed size either slices through
 	# a wide prop or floats way outside a thin one.
 	var radius: float = _ring_radius(kind)
-	var k: float = radius / 1.08
+	var k: float = radius * 0.82 / 1.08
 	_marker.scale = Vector3(k, k, k)
 	# Waist height of the prop, not the deck: a hoop around it, not a puddle under it.
 	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D if _shelf_root != null else null
@@ -910,33 +867,6 @@ func spawn_player() -> void:
 var _pip_on: bool = false
 
 
-func _make_arrow(text: String, dir: int, root: Control) -> Button:
-	var button: Button = Button.new()
-	button.text = text
-	button.focus_mode = Control.FOCUS_NONE
-	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	button.offset_left = -150.0 + (300.0 if dir > 0 else 0.0)
-	button.offset_right = button.offset_left + 84.0
-	button.offset_top = -300.0
-	button.offset_bottom = -216.0
-	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.07, 0.11, 0.9)
-	style.border_color = Color(0.98, 0.62, 0.22, 0.95)
-	style.set_border_width_all(3)
-	style.set_corner_radius_all(26)
-	button.add_theme_stylebox_override("normal", style)
-	var style_hover: StyleBoxFlat = style.duplicate()
-	style_hover.bg_color = Color(0.12, 0.16, 0.24, 0.95)
-	button.add_theme_stylebox_override("hover", style_hover)
-	button.add_theme_stylebox_override("pressed", style_hover)
-	button.add_theme_font_size_override("font_size", 44)
-	button.add_theme_color_override("font_color", Color(1, 1, 1))
-	button.pressed.connect(_cycle_step.bind(dir))
-	root.add_child(button)
-	return button
-
-
 func _build_pip() -> void:
 	# A second camera in the corner: the race stays on the main view, the small view
 	# is what the object itself sees on the way down.
@@ -972,6 +902,68 @@ func _build_pip() -> void:
 	_pip_layer.add_child(box)
 
 
+var _chase: Camera3D = null
+var _main_cam: Camera3D = null
+var _chase_on: bool = false
+var _chase_pos: Vector3 = Vector3.ZERO
+var _chase_seeded: bool = false
+
+
+func _tick_chase(delta: float) -> void:
+	# The whole run happens 15-60 m away from where the player stands. Without a
+	# camera that travels, the race is a dot at the end of a corridor.
+	var rec: Dictionary = _pov_rec
+	if rec.is_empty():
+		_end_chase()
+		return
+	var body: RigidBody3D = rec.get("body", null) as RigidBody3D
+	if body == null or not is_instance_valid(body):
+		_end_chase()
+		return
+	if _chase == null:
+		_chase = Camera3D.new()
+		_chase.fov = 68.0
+		_chase.near = 0.08
+		_chase.far = 400.0
+		add_child(_chase)
+	if not _chase_on:
+		_main_cam = get_viewport().get_camera_3d()
+	var at: Vector3 = body.global_position
+	# Follow the surface, not a straight -7 m: on a 45-degree chute going 7 m back in z
+	# is 7 m *up*, which put the lens inside the hill looking at the underside of the
+	# deck. The boom is laid along the local slope instead.
+	var back: float = 5.4
+	var behind_y: float = _surface_y(at.z - back)
+	var slope_dir: Vector3 = (at - Vector3(at.x, behind_y, at.z - back))
+	if slope_dir.length() < 0.01:
+		slope_dir = Vector3(0.0, 0.0, 1.0)
+	slope_dir = slope_dir.normalized()
+	var eye: Vector3 = at - slope_dir * back + Vector3(0.0, 1.9, 0.0)
+	eye.x = clampf(eye.x, -2.8, 2.8)
+	eye.y = maxf(eye.y, _surface_y(eye.z) + 2.2)
+	if not _chase_seeded:
+		_chase_seeded = true
+		_chase_pos = eye
+	_chase_pos = _chase_pos.lerp(eye, 1.0 - exp(-9.0 * delta))
+	_chase.global_position = _chase_pos
+	_chase.look_at(at + Vector3(0.0, 0.15, 3.2), Vector3.UP)
+	_chase.make_current()
+	if input_sync != null:
+		input_sync.set(&"cam_yield", true)
+	_chase_on = true
+
+
+func _end_chase() -> void:
+	if not _chase_on:
+		return
+	_chase_on = false
+	_chase_seeded = false
+	if input_sync != null:
+		input_sync.set(&"cam_yield", false)
+	if _main_cam != null and is_instance_valid(_main_cam):
+		_main_cam.make_current()
+
+
 var _pov_pos: Vector3 = Vector3.ZERO
 var _pov_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _pov_seeded: bool = false
@@ -987,7 +979,7 @@ func _update_pov(delta: float) -> void:
 	var dir: Vector3 = v.normalized() if v.length() > 1.2 else Vector3(0.0, -0.35, 1.0).normalized()
 	# Camera sits just above the prop's centre and looks where it is going: rigging the
 	# lens to the rigid body itself would spin the picture a full turn per metre.
-	var eye: Vector3 = body.global_position + Vector3.UP * 0.42 - dir * 0.7
+	var eye: Vector3 = body.global_position + Vector3.UP * 1.30 - dir * 2.10
 	if not _pov_seeded:
 		_pov_seeded = true
 		_pov_pos = eye
@@ -1091,21 +1083,17 @@ func _build_hud() -> void:
 	_banner.text = ""
 	root.add_child(_banner)
 
-	# Two arrows on top of the card strip: swipe or tap, whichever the player prefers.
-	_arrow_l = _make_arrow("<", -1, root)
-	_arrow_r = _make_arrow(">", 1, root)
 
 
 # --- round flow ----------------------------------------------------------
 
 func _start_round() -> void:
 	_round += 1
+	_end_chase()
 	_state = "select"
 	_rotate_items()
 	_armed = 0
-	_carousel = 0.0
 	_swipe = 0.0
-	_lift_held = false
 	_end_delay = 0.0
 	_racers.clear()
 	_pov_rec = {}
@@ -1115,7 +1103,6 @@ func _start_round() -> void:
 	for child in _rollers_root.get_children():
 		child.queue_free()
 	_remote.clear()
-	_clear_ghost()
 	# Opponents pick before the drop, so the player can read the field and answer it.
 	_ai_picks = []
 	for i in AI_COUNT:
@@ -1123,8 +1110,9 @@ func _start_round() -> void:
 	for i in _ai_picks.size():
 		_tag_opponent(i, str(_ai_picks[i]))
 	_place_marker()
+	_update_cards()
 	if _hint_label != null:
-		_hint_label.text = "1  TAP A PROP    ·    2  HOLD THE PLATE ON IT    ·    3  DRAG TO AIM    ·    4  RELEASE TO DROP"
+		_hint_label.text = "TAP THE PROP YOU WANT  ·  IT ROLLS DOWN THE CHUTE"
 	_update_hud()
 
 
@@ -1135,8 +1123,6 @@ func _armed_kind() -> String:
 
 
 func _ui_swallows(pos: Vector2) -> bool:
-	if _lift_hit(pos):
-		return true
 	# The touch HUD (MOVE pad, FIRE / AIM / JUMP / MENU) sits on top of the world; a
 	# tap there must not pick a prop that happens to be behind the button.
 	for node in get_tree().get_nodes_in_group("touch_ui"):
@@ -1161,194 +1147,51 @@ func _pick_item_at(pos: Vector2) -> void:
 				best_dist = d
 				best = index
 		index += 1
-	if best < 0 or best_dist > 105.0:
+	if best < 0 or best_dist > 120.0:
 		return
 	_armed = best
-	_attach_lift()
 	_place_marker()
-	if _state == "prepare":
-		_ghost_kind = ""
-		_update_ghost()
 	_update_hud()
+	_launch()
+
+
+func _launch() -> void:
+	# Tap = launch. The prop is set down on the top of the chute and the ramp does the
+	# rest; there is no aim step to confirm afterwards.
+	if _state != "select":
+		return
+	_drop_all()
 
 
 func _input(event: InputEvent) -> void:
+	# One gesture: touch a card, the prop goes. No lift, no drag, no aim, no swipe.
 	var at: Vector2 = Vector2.ZERO
-	var tapped: bool = false
-	var released: bool = false
+	var down: bool = false
 	if event is InputEventScreenTouch:
 		at = event.position
-		tapped = event.pressed
-		released = not event.pressed
+		down = event.pressed
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		at = event.position
-		tapped = event.pressed
-		released = not event.pressed
-	# Horizontal swipe moves the card strip by one. Only while choosing, and only
-	# with the finger down anywhere but the launcher plate, so it cannot fight the
-	# aim-drag that happens after a card has been lifted.
-	if not tapped and not released:
-		if event is InputEventScreenDrag or (event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
-			if (_state == "select" or _state == "prepare") and not _lift_held:
-				_swipe += event.relative.x
+		down = event.pressed
+	else:
 		return
-	if released:
-		# Letting go anywhere ends the lift; the pointer often slides off the button
-		# while aiming.
-		if _lift_held:
-			_set_lift(false)
-		if (_state == "select" or _state == "prepare") and absf(_swipe) > 55.0:
-			_cycle_step(-1 if _swipe > 0.0 else 1)
-		_swipe = 0.0
-		if _state != "select" and _state != "prepare":
-			return
-		return
-	var hit_lift: bool = _lift_hit(at)
-	if hit_lift:
-		_set_lift(true)
-		return
-	if _state != "select" and _state != "prepare":
+	if not down or _state != "select":
 		return
 	if not _ui_swallows(at):
 		_pick_item_at(at)
 
 
-func _cycle_step(dir: int) -> void:
-	if _state != "select" and _state != "prepare":
-		return
-	var n: int = maxi(1, _round_items.size())
-	_armed = (_armed + dir + n) % n
-	_attach_lift()
-	_place_marker()
-	if _state == "prepare":
-		_ghost_kind = ""
-		_update_ghost()
-	_update_hud()
-
-
-func _cycle_item() -> void:
-	if _state != "select" and _state != "prepare":
-		return
-	_armed = (_armed + 1) % maxi(1, _round_items.size())
-	_attach_lift()
-	_place_marker()
-	if _state == "prepare":
-		_ghost_kind = ""
-		_update_ghost()
-	_update_hud()
-
-
-func _fire_held() -> bool:
-	# The throw is driven by the slope's own button, never by the shoot key: on the
-	# web build the shoot key runs the gun and that is exactly what must not happen
-	# here.
-	return _lift_held
-
-
-func _begin_aim() -> void:
-	if _state != "select":
-		return
-	_state = "prepare"
-	if _hint_label != null:
-		_hint_label.text = "KEEP HOLDING AND DRAG: THE RING ON THE HILL IS YOUR DROP SPOT    ·    RELEASE TO DROP"
-	_update_ghost()
-	_update_hud()
-
-
-func _clear_ghost() -> void:
-	if _ghost != null and is_instance_valid(_ghost):
-		_ghost.queue_free()
-	_ghost = null
-	_ghost_kind = ""
-
-
-func _update_ghost() -> void:
-	if _state != "prepare":
-		_clear_ghost()
-		return
-	_drop_point = _aim_point()
-	var kind: String = _armed_kind()
-	if _ghost == null or _ghost_kind != kind:
-		_clear_ghost()
-		_ghost = Node3D.new()
-		_ghost.name = "Ghost"
-		var ghost_visual: Node3D = _make_item_visual(kind)
-		ghost_visual.scale = Vector3(1.5, 1.5, 1.5)
-		_ghost.add_child(ghost_visual)
-		# A plumb line and a ring on the surface, so it is obvious where the object
-		# will land rather than floating in mid air on its own.
-		var line: MeshInstance3D = MeshInstance3D.new()
-		var line_mesh: BoxMesh = BoxMesh.new()
-		line_mesh.size = Vector3(0.09, DROP_HEIGHT, 0.09)
-		line.mesh = line_mesh
-		line.material_override = _aim_material()
-		line.position = Vector3(0.0, -DROP_HEIGHT * 0.5, 0.0)
-		_ghost.add_child(line)
-		var ring: MeshInstance3D = MeshInstance3D.new()
-		var ring_mesh: TorusMesh = TorusMesh.new()
-		ring_mesh.inner_radius = 0.60
-		ring_mesh.outer_radius = 0.86
-		ring.mesh = ring_mesh
-		ring.material_override = _aim_material()
-		ring.rotation_degrees = Vector3(90, 0, 0)
-		ring.position = Vector3(0.0, -DROP_HEIGHT + 0.03, 0.0)
-		_ghost.add_child(ring)
-		add_child(_ghost)
-		_ghost_kind = kind
-	_ghost.global_position = _drop_point
-
-
-func _aim_material() -> StandardMaterial3D:
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = Color(0.30, 0.95, 0.80, 0.85)
-	material.emission_enabled = true
-	material.emission = Color(0.30, 0.95, 0.80)
-	material.emission_energy_multiplier = 2.0
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	return material
-
-
-func _aim_point() -> Vector3:
-	# Where the object gets let go of: the spot on the hill the player is looking at,
-	# lifted a little so it falls before it starts rolling. Depth is clamped to the
-	# top of the slope; the lateral position is free, and that is the aim.
-	var focus: Vector3 = Vector3(player.global_position.x if player != null else 0.0, 0.0, 4.2)
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam != null:
-		var origin: Vector3 = cam.global_position
-		var dir: Vector3 = -cam.global_transform.basis.z
-		var t: float = 0.5
-		var found: bool = false
-		while t < 70.0:
-			var p: Vector3 = origin + dir * t
-			if p.z > -0.5 and p.y <= _surface_y(p.z) + 0.05:
-				focus = Vector3(p.x, 0.0, p.z)
-				found = true
-				break
-			t += 0.5
-		if not found:
-			focus = Vector3(origin.x + dir.x * 12.0, 0.0, origin.z + dir.z * 12.0)
-	focus.x = clampf(focus.x, -HALF_W + 1.0, HALF_W - 1.0)
-	# Released a few metres down the hill instead of at the lip: at the lip the prop is
-	# already on a near-vertical face and vanishes behind the edge, so nobody could see
-	# where the run actually starts.
-	focus.z = clampf(focus.z, 2.8, 7.0)
-	return Vector3(focus.x, _surface_y(focus.z) + DROP_HEIGHT, focus.z)
-
-
 func _drop_all() -> void:
-	if _state != "prepare":
+	if _state != "select":
 		return
 	_state = "run"
 	if _hint_label != null:
 		_hint_label.text = ""
-	_clear_ghost()
+	_update_cards()
 
-	# Nothing is pushed: the object is released in mid-air above the slope and
-	# gravity does the rest.
-	var drop: Vector3 = _drop_point
-	var lead: Dictionary = _add_racer("YOU", _armed_kind(), drop)
+	# Set down on the ramp itself, not in the air over the floor: the prop starts at
+	# the top of the chute and comes down it under its own weight.
+	var lead: Dictionary = _add_racer("YOU", _armed_kind(), _start_point(1))
 	_racers.append(lead)
 	# The picture-in-picture rides the *player's own* prop, never an opponent's:
 	# in a session that is this machine's racer and nothing else.
@@ -1362,11 +1205,17 @@ func _drop_all() -> void:
 	# extra bot: the field stays four wide.
 	for i in AI_COUNT - _remote_count():
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
-		var lane: float = -3.0 + 2.0 * float(i)
-		var at: Vector3 = Vector3(lane, _surface_y(0.35) + DROP_HEIGHT, 0.35)
-		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, at)
+		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, _start_point(int([0, 2, 3][mini(i, 2)])))
 		_racers.append(rec)
 	_update_hud()
+
+
+func _start_point(lane: int) -> Vector3:
+	# Four abreast on the ramp, half a metre apart down the slope so the props do not
+	# spawn inside each other, each held just above the surface of the chute.
+	var x: float = -3.3 + 2.2 * float(lane)
+	var z: float = START_Z + 0.5 * float(lane)
+	return Vector3(x, _surface_y(z) + START_CLEAR, z)
 
 
 func _tag_opponent(index: int, kind: String) -> void:
@@ -1377,10 +1226,10 @@ func _tag_opponent(index: int, kind: String) -> void:
 	if tag == null:
 		tag = Label3D.new()
 		tag.name = "Pick"
-		tag.font_size = 56
-		tag.pixel_size = 0.0032
+		tag.font_size = 30
+		tag.pixel_size = 0.0024
 		tag.modulate = Color(0.55, 0.95, 0.85)
-		tag.position = Vector3(0, 2.2, 0)
+		tag.position = Vector3(0, 1.30, 0)
 		holder.add_child(tag)
 	tag.text = _item_label(kind)
 
@@ -1427,7 +1276,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# sticks, and stops in the same place - a crate never shows its edges, a barrel
 	# never shows its side, so all five "feel" identical no matter what shape they are.
 	body.rotation_degrees = Vector3(randf_range(-22.0, 22.0), randf_range(-180.0, 180.0), randf_range(-22.0, 22.0))
-	body.linear_velocity = Vector3(randf_range(-0.4, 0.4), 0.0, THROW_SPEED)
+	body.linear_velocity = Vector3(0.0, 0.0, THROW_SPEED)
 
 	var visual: Node3D = _make_item_visual(id)
 	body.add_child(visual)
@@ -1463,8 +1312,8 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	tag.set_meta(&"owner_body", body.get_instance_id())
 	# The board has to be readable at a glance while things are moving: big type,
 	# heavy dark outline, bright owner colour.
-	tag.font_size = 96
-	tag.pixel_size = 0.0062
+	tag.font_size = 40
+	tag.pixel_size = 0.0032
 	tag.outline_size = 22
 	tag.outline_modulate = Color(0.02, 0.03, 0.05, 0.92)
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -1697,7 +1546,7 @@ func _show_final() -> void:
 		_banner.text = "MATCH   YOU %d  -  FIELD %d" % [_wins, ROUNDS - _wins]
 		_banner.add_theme_color_override("font_color", Color(1.0, 0.80, 0.30) if _wins > ROUNDS / 2 else Color(0.80, 0.86, 1.0))
 	if _hint_label != null:
-		_hint_label.text = "LIFT: new match"
+		_hint_label.text = "TAP A PROP TO PLAY THE NEXT MATCH"
 	_update_hud()
 
 
@@ -1713,29 +1562,12 @@ func _process(delta: float) -> void:
 	_update_pov(delta)
 	_tick_remote(delta)
 	_send_roll(delta)
-	_tick_lift()
 	_keep_on_map()
-	_carousel = lerpf(_carousel, float(_armed), 1.0 - exp(-9.0 * delta))
-	_update_cards()
-	if _state == "select" or _state == "prepare":
-		# The hoop has to ride the card while it slides, or it hangs over empty air.
-		_place_marker()
-	var picking: bool = _state == "select" or _state == "prepare"
-	if _arrow_l != null:
-		_arrow_l.visible = picking
-	if _arrow_r != null:
-		_arrow_r.visible = picking
 	if input_sync != null:
 		input_sync.aiming = false
 
-	if _state == "select":
-		if _fire_held():
-			_begin_aim()
-	elif _state == "prepare":
-		_update_ghost()
-		if not _fire_held():
-			_drop_all()
-	elif _state == "run":
+	if _state == "run":
+		_tick_chase(delta)
 		_track_rollers(delta)
 		# Rebuilding five labels sixty times a second is what made four rollers feel
 		# heavy on a phone; the numbers only need to move a few times a second.
@@ -1746,6 +1578,7 @@ func _process(delta: float) -> void:
 		if _all_settled():
 			_finish_round()
 	elif _state == "done":
+		_end_chase()
 		_end_delay -= delta
 		if _end_delay <= 0.0:
 			if _round >= ROUNDS:
@@ -1754,64 +1587,9 @@ func _process(delta: float) -> void:
 				_start_round()
 	elif _state == "over":
 		_restart_lock -= delta
-		if _restart_lock <= 0.0 and _fire_held():
+		if _restart_lock <= 0.0:
 			_restart_match()
 
-
-
-func _build_lift() -> void:
-	# The launcher lives in the world as a billboard plate the player taps with the
-	# same finger that steers: no HUD widget, no GUI event path.
-	var holder: Node3D = Node3D.new()
-	holder.name = "LiftPlate"
-	holder.position = Vector3(2.05, TOP_Y + 1.42, -1.05)
-	holder.rotation_degrees = Vector3(-6, 12, 0)
-	holder.visible = false
-	_lift_holder = holder
-	add_child(holder)
-
-	var quad: MeshInstance3D = MeshInstance3D.new()
-	var quad_mesh: QuadMesh = QuadMesh.new()
-	quad_mesh.size = Vector2(1.72, 0.58)
-	quad.mesh = quad_mesh
-	_lift_paint = StandardMaterial3D.new()
-	# White type on a bright emissive orange plate was the reason the prompt was
-	# invisible: the glow lifted the plate right up to the same value as the text.
-	# A dark slate plate with a thin amber rim keeps the accent and makes it read.
-	_lift_paint.albedo_texture = _plate_texture()
-	_lift_paint.albedo_color = Color(1, 1, 1, 1)
-	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_lift_paint.emission_enabled = false
-	_lift_paint.emission_energy_multiplier = 0.0
-	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_lift_paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_lift_paint.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	# Read from any side, not just the one the plate happens to point at.
-	_lift_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
-	quad.material_override = _lift_paint
-	holder.add_child(quad)
-
-	_lift_label = Label3D.new()
-	_lift_label.text = "HOLD"
-	_lift_label.font_size = 36
-	_lift_label.pixel_size = 0.0042
-	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_lift_label.modulate = Color(1, 1, 1, 1)
-	_lift_label.outline_size = 16
-	_lift_label.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
-	_lift_label.position = Vector3(0, 0, 0.06)
-	holder.add_child(_lift_label)
-
-	var body: StaticBody3D = StaticBody3D.new()
-	body.collision_layer = 0
-	body.collision_mask = 0
-	var cs: CollisionShape3D = CollisionShape3D.new()
-	var bs: BoxShape3D = BoxShape3D.new()
-	bs.size = Vector3(1.7, 0.56, 0.16)
-	cs.shape = bs
-	body.add_child(cs)
-	holder.add_child(body)
-	_lift_body = body
 
 
 func _card_texture() -> ImageTexture:
@@ -1877,78 +1655,6 @@ func _keep_on_map() -> void:
 		player.velocity = Vector3.ZERO
 
 
-func _tick_lift() -> void:
-	# The words sit on their own Label3D stacked over a billboard quad, and both get
-	# turned towards the lens independently: from one side the text ended up on the far
-	# side of the plate and was hidden by it, so the sign was only readable looking back
-	# over your shoulder. Pinning the label 7 cm towards the camera always puts it in
-	# front of the plate, from every angle.
-	if _lift_holder == null or _lift_label == null or not _lift_holder.visible:
-		return
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null:
-		return
-	var to_cam: Vector3 = cam.global_position - _lift_holder.global_position
-	if to_cam.length() < 0.01:
-		return
-	_lift_label.global_position = _lift_holder.global_position + to_cam.normalized() * 0.07
-
-
-func _attach_lift() -> void:
-	# The button belongs to the prop the player tapped: it is dropped right above it,
-	# so the thing you touch and the thing that lifts are the same object.
-	if _lift_holder == null or _shelf_root == null or _armed < 0:
-		return
-	var kind: String = _armed_kind()
-	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D
-	if holder == null:
-		return
-	_lift_holder.visible = true
-	_lift_holder.global_position = holder.global_position + Vector3(0.0, 1.02, 0.0)
-	if _lift_body != null:
-		_lift_body.collision_layer = 2
-
-
-func _near_armed_lift(at: Vector2) -> bool:
-	if _lift_holder == null or not _lift_holder.visible or _armed < 0:
-		return false
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null or _shelf_root == null:
-		return false
-	var holder: Node3D = _shelf_root.get_node_or_null(_armed_kind()) as Node3D
-	if holder == null:
-		return false
-	var screen: Vector2 = cam.unproject_position(_lift_holder.global_position)
-	return screen.distance_to(at) <= 150.0
-
-
-func _lift_hit(at: Vector2) -> bool:
-	# A tap on the plate is a ray through the lens, exactly like picking a prop.
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null or _lift_body == null:
-		return false
-	var from: Vector3 = cam.project_ray_origin(at)
-	var dir: Vector3 = cam.project_ray_normal(at)
-	var params: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from, from + dir * 60.0)
-	params.collision_mask = 2
-	params.collide_with_areas = false
-	params.exclude = [player.get_rid()] if player != null else []
-	if _near_armed_lift(at):
-		return true
-	var res: Dictionary = get_world_3d().direct_space_state.intersect_ray(params)
-	if res.is_empty():
-		return false
-	return res.get("collider") == _lift_body
-
-
-func _set_lift(held: bool) -> void:
-	_lift_held = held
-	if _lift_paint != null:
-		_lift_paint.albedo_color = Color(1.0, 0.78, 0.30, 0.95) if held else Color(0.96, 0.55, 0.20, 0.88)
-	if _lift_label != null:
-		_lift_label.text = "RELEASE TO DROP" if held else "HOLD TO LIFT"
-
-
 func _update_hud() -> void:
 	if _round_label == null:
 		return
@@ -1961,8 +1667,8 @@ func _update_hud() -> void:
 	_round_label.text = "ROUND %d / %d      WINS %d" % [min(_round, ROUNDS), ROUNDS, _wins]
 
 	var kind: String = _armed_kind()
-	if _state == "select" or _state == "prepare":
-		_armed_label.text = "ARMED:  %s" % _item_label(kind)
+	if _state == "select":
+		_armed_label.text = "TAP A PROP TO ROLL"
 	else:
 		_armed_label.text = ""
 
