@@ -283,8 +283,12 @@ func _build_arc_deck(r: float) -> void:
 	var prev_l: Vector3 = Vector3.ZERO
 	var prev_r: Vector3 = Vector3.ZERO
 	var z_end: float = r + 0.8
+	# Starts at the back of the tilted table, not at 0: the platform slab now ends at
+	# TABLE_BACK_Z and everything from there down is this mesh, so there is no crack
+	# between the bank and the hill for the player to drop through.
+	var z_start: float = TABLE_BACK_Z
 	for i in steps + 1:
-		var z: float = z_end * float(i) / float(steps)
+		var z: float = z_start + (z_end - z_start) * float(i) / float(steps)
 		var y: float = _surface_y(z)
 		var left: Vector3 = Vector3(-HALF_W, y, z)
 		var right: Vector3 = Vector3(HALF_W, y, z)
