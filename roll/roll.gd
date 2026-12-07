@@ -35,21 +35,21 @@ const PLATFORM_Z: float = -18.0
 
 const ROUNDS: int = 5
 const AI_COUNT: int = 3
-const DROP_HEIGHT: float = 1.4
+const DROP_HEIGHT: float = 2.6
 
 const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.10, "damping": 0.02},
-	"torus": {"mass": 1.1, "friction": 0.50, "bounce": 0.14, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.55, "bounce": 0.08, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.50, "bounce": 0.10, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.45, "bounce": 0.06, "damping": 0.08},
-	"crate": {"mass": 1.6, "friction": 0.48, "bounce": 0.06, "damping": 0.05},
-	"container": {"mass": 3.0, "friction": 0.42, "bounce": 0.05, "damping": 0.06},
-	"trolley": {"mass": 2.4, "friction": 0.40, "bounce": 0.05, "damping": 0.09}
+	"sphere": {"mass": 1.5, "friction": 0.15, "bounce": 0.0, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.28, "bounce": 0.14, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.30, "bounce": 0.08, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.28, "bounce": 0.10, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.26, "bounce": 0.06, "damping": 0.08},
+	"crate": {"mass": 1.6, "friction": 0.26, "bounce": 0.06, "damping": 0.05},
+	"container": {"mass": 3.0, "friction": 0.22, "bounce": 0.05, "damping": 0.06},
+	"trolley": {"mass": 2.4, "friction": 0.24, "bounce": 0.05, "damping": 0.09}
 }
 
 var player: CharacterBody3D = null
@@ -173,7 +173,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 		# A 0.08 deck is ice: a sphere slid down the ramp without ever turning, which
 	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
 	# thing that decides distance, not the lack of friction.
-	_track_physics.friction = 0.62
+	_track_physics.friction = 0.28
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -211,24 +211,11 @@ func _surface_y(z: float) -> float:
 
 func _build_track() -> void:
 	var r: float = SLOPE_END_Z - SLOPE_START_Z
-	var segs: int = 22
-	# The arc is drawn as short chords. 22 of them over 90 degrees is 4 degrees per
-	# facet, which rolls smoothly and still keeps the collision cheap.
-	for i in segs:
-		var t0: float = 1.0 - float(i) / float(segs)
-		var t1: float = 1.0 - float(i + 1) / float(segs)
-		var z0: float = r * (1.0 - t0)
-		var z1: float = r * (1.0 - t1)
-		var y0: float = TOP_Y - r * sqrt(maxf(0.0, 1.0 - t0 * t0))
-		var y1: float = TOP_Y - r * sqrt(maxf(0.0, 1.0 - t1 * t1))
-		var p0: Vector3 = Vector3(0.0, y0, z0)
-		var p1: Vector3 = Vector3(0.0, y1, z1)
-		var chord: Vector3 = p1 - p0
-		var length: float = chord.length()
-		var angle: float = atan2(-chord.y, chord.z)
-		var normal: Vector3 = Vector3(0.0, cos(angle), sin(angle))
-		var center: Vector3 = (p0 + p1) * 0.5 - normal * 0.4
-		_make_slab(Vector3(HALF_W * 2.0, 0.8, length + 0.03), center, Vector3(angle, 0, 0), Color(0.42, 0.45, 0.52))
+	# One continuous surface built from the same arc. Twenty-two separate slabs used
+	# to leave a small step at every joint, and each step took a bite out of the
+	# rolling energy - the object slowed on the hill like it was ploughing sand,
+	# which is exactly what reads as "no weight".
+	_build_arc_deck(r)
 
 	var run_len: float = RUN_END_Z - r
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, r + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
@@ -254,6 +241,50 @@ func _build_track() -> void:
 
 
 	_build_marks()
+
+
+func _build_arc_deck(r: float) -> void:
+	var steps: int = 64
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var prev_l: Vector3 = Vector3.ZERO
+	var prev_r: Vector3 = Vector3.ZERO
+	var z_end: float = r + 0.8
+	for i in steps + 1:
+		var z: float = z_end * float(i) / float(steps)
+		var y: float = _surface_y(z)
+		var left: Vector3 = Vector3(-HALF_W, y, z)
+		var right: Vector3 = Vector3(HALF_W, y, z)
+		if i > 0:
+			st.add_vertex(prev_l)
+			st.add_vertex(prev_r)
+			st.add_vertex(left)
+			st.add_vertex(prev_r)
+			st.add_vertex(right)
+			st.add_vertex(left)
+		prev_l = left
+		prev_r = right
+	st.generate_normals()
+	var mesh: ArrayMesh = st.commit()
+	var visual: MeshInstance3D = MeshInstance3D.new()
+	visual.mesh = mesh
+	var mat: StandardMaterial3D = _track_material(Color(0.42, 0.45, 0.52), 0.85)
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	visual.material_override = mat
+	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(visual)
+
+	var body: StaticBody3D = StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.physics_material_override = _track_physics if _track_physics != null else PhysicsMaterial.new()
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	var concave: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
+	concave.backface_collision = true
+	concave.set_faces(mesh.get_faces())
+	shape.shape = concave
+	body.add_child(shape)
+	add_child(body)
 
 
 func _build_side_wall(side: float) -> void:
@@ -406,6 +437,15 @@ func _true_shapes(kind: String) -> Array:
 	# Collision taken from the object itself instead of a guessed box or cylinder:
 	# every mesh of the prop is turned into a convex shape in its own place on the
 	# model, so a barrel collides like a barrel and a trolley like a trolley.
+	if kind == "sphere":
+		# A convex hull of a sphere is a faceted polyhedron: it rolls on its facets,
+		# slipping and braking the whole way down. The one prop that exists to roll
+		# gets an analytic sphere instead.
+		var ball: Node3D = _make_item_visual(kind)
+		var bb: AABB = _walk_aabb(ball, Transform3D.IDENTITY)
+		var sp: SphereShape3D = SphereShape3D.new()
+		sp.radius = maxf(bb.size.x, maxf(bb.size.y, bb.size.z)) * 0.5 * ball.scale.x
+		return [[Transform3D(), sp]]
 	var visual: Node3D = _make_item_visual(kind)
 	var out: Array = []
 	_walk_shapes(visual, Transform3D(), out)
@@ -1055,7 +1095,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.angular_damp = 0.02
 	# Props are 1-3 kg toys on a 6.5 m ramp; without extra gravity they read as
 	# floaty. This only touches the racers, never the player's jump.
-	body.gravity_scale = 1.15
+	body.gravity_scale = 1.4
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
@@ -1078,6 +1118,11 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.physics_material_override = material
 
 	_rollers_root.add_child(body)
+	# Impact feedback: the phone buzzes when the prop slams into the deck or a wall,
+	# harder the faster it is going. Silent on a machine without a haptic motor.
+	body.contact_monitor = true
+	body.max_contacts_reported = 2
+	body.body_entered.connect(_on_roll_hit.bind(body))
 
 	# Who is rolling what: a billboard tag rides the prop and shows the owner and
 	# the live distance, so a field of anonymous crates still reads as a race.
@@ -1114,6 +1159,26 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 		"tag_lift": tag_lift
 	}
 	return rec
+
+
+var _haptic_at: int = 0
+
+
+func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	var speed: float = body.linear_velocity.length()
+	if speed < 3.2:
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _haptic_at < 110:
+		return
+	_haptic_at = now
+	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
+		return
+	var ms: int = clampi(int(remap(speed, 3.2, 24.0, 10.0, 60.0)), 10, 60)
+	var amp: float = clampf(remap(speed, 3.2, 24.0, 0.35, 1.0), 0.3, 1.0)
+	Input.vibrate_handheld(ms, amp)
 
 
 func _track_rollers(delta: float) -> void:
@@ -1289,15 +1354,29 @@ func _build_lift() -> void:
 	quad_mesh.size = Vector2(1.55, 0.46)
 	quad.mesh = quad_mesh
 	_lift_paint = StandardMaterial3D.new()
-	_lift_paint.albedo_color = Color(0.96, 0.55, 0.20, 0.88)
-	_lift_paint.emission_enabled = true
-	_lift_paint.emission = Color(0.96, 0.55, 0.20)
-	_lift_paint.emission_energy_multiplier = 0.5
+	# White type on a bright emissive orange plate was the reason the prompt was
+	# invisible: the glow lifted the plate right up to the same value as the text.
+	# A dark slate plate with a thin amber rim keeps the accent and makes it read.
+	_lift_paint.albedo_color = Color(0.04, 0.05, 0.08, 0.90)
+	_lift_paint.emission_enabled = false
+	_lift_paint.emission_energy_multiplier = 0.0
 	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_lift_paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_lift_paint.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	quad.material_override = _lift_paint
 	holder.add_child(quad)
+
+	var rim: MeshInstance3D = MeshInstance3D.new()
+	var rim_mesh: QuadMesh = QuadMesh.new()
+	rim_mesh.size = Vector2(1.66, 0.56)
+	rim.mesh = rim_mesh
+	var rim_mat: StandardMaterial3D = StandardMaterial3D.new()
+	rim_mat.albedo_color = Color(0.98, 0.60, 0.20, 1.0)
+	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	rim.material_override = rim_mat
+	rim.position = Vector3(0, 0, -0.02)
+	holder.add_child(rim)
 
 	_lift_label = Label3D.new()
 	_lift_label.text = "HOLD"
@@ -1305,7 +1384,8 @@ func _build_lift() -> void:
 	_lift_label.pixel_size = 0.0040
 	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_lift_label.modulate = Color(1, 1, 1, 1)
-	_lift_label.outline_size = 8
+	_lift_label.outline_size = 16
+	_lift_label.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
 	_lift_label.position = Vector3(0, 0, 0.06)
 	holder.add_child(_lift_label)
 
