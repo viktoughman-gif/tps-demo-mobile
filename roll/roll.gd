@@ -23,12 +23,12 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
-const TOP_Y: float = 6.5
+const TOP_Y: float = 9.2
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
-const SLOPE_END_Z: float = 6.5
-const SLOPE_DROP: float = 6.5
+const SLOPE_END_Z: float = 9.2
+const SLOPE_DROP: float = 9.2
 const RUN_END_Z: float = 44.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
@@ -42,19 +42,22 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.10, "bounce": 0.20, "damping": 0.02},
-	"torus": {"mass": 1.1, "friction": 0.16, "bounce": 0.25, "damping": 0.05},
-	"barrel": {"mass": 2.4, "friction": 0.08, "bounce": 0.10, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.14, "bounce": 0.14, "damping": 0.07},
-	"cargo": {"mass": 2.2, "friction": 0.10, "bounce": 0.08, "damping": 0.13},
-	"crate": {"mass": 1.6, "friction": 0.14, "bounce": 0.08, "damping": 0.08},
-	"container": {"mass": 3.0, "friction": 0.06, "bounce": 0.06, "damping": 0.10},
-	"trolley": {"mass": 2.4, "friction": 0.22, "bounce": 0.06, "damping": 0.15}
+	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.10, "damping": 0.02},
+	"torus": {"mass": 1.1, "friction": 0.50, "bounce": 0.14, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.55, "bounce": 0.08, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.50, "bounce": 0.10, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.45, "bounce": 0.06, "damping": 0.08},
+	"crate": {"mass": 1.6, "friction": 0.48, "bounce": 0.06, "damping": 0.05},
+	"container": {"mass": 3.0, "friction": 0.42, "bounce": 0.05, "damping": 0.06},
+	"trolley": {"mass": 2.4, "friction": 0.40, "bounce": 0.05, "damping": 0.09}
 }
 
 var player: CharacterBody3D = null
 var input_sync: Node = null
 var _rollers_root: Node3D = null
+var _pov_cam: Camera3D = null
+var _pip_layer: CanvasLayer = null
+var _pov_rec: Dictionary = {}
 var _shelf_root: Node3D = null
 var _marker: Node3D = null
 var _ghost: Node3D = null
@@ -167,8 +170,11 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	# the track is ice on purpose, only the props' own tuning decides the distance.
 	if _track_physics == null:
 		_track_physics = PhysicsMaterial.new()
-		_track_physics.friction = 0.08
-		_track_physics.bounce = 0.0
+		# A 0.08 deck is ice: a sphere slid down the ramp without ever turning, which
+	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
+	# thing that decides distance, not the lack of friction.
+	_track_physics.friction = 0.62
+	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
 	body.rotation = rot
@@ -223,13 +229,11 @@ func _build_track() -> void:
 		var normal: Vector3 = Vector3(0.0, cos(angle), sin(angle))
 		var center: Vector3 = (p0 + p1) * 0.5 - normal * 0.4
 		_make_slab(Vector3(HALF_W * 2.0, 0.8, length + 0.03), center, Vector3(angle, 0, 0), Color(0.42, 0.45, 0.52))
-		_make_slab(Vector3(0.4, 1.8, length + 0.03), center + Vector3(HALF_W + 0.2, 0.55, 0.0), Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
-		_make_slab(Vector3(0.4, 1.8, length + 0.03), center + Vector3(-HALF_W - 0.2, 0.55, 0.0), Vector3(angle, 0, 0), Color(0.62, 0.65, 0.72))
 
 	var run_len: float = RUN_END_Z - r
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, r + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
-	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(HALF_W + 0.2, 0.9, r + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
-	_make_slab(Vector3(0.4, 1.8, run_len), Vector3(-HALF_W - 0.2, 0.9, r + run_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+	_build_side_wall(1.0)
+	_build_side_wall(-1.0)
 
 	# Ground below and around the track, so the sides never read as empty void.
 	var ground: StaticBody3D = StaticBody3D.new()
@@ -247,10 +251,60 @@ func _build_track() -> void:
 	# The flat bank at the very top, behind where everyone lines up.
 	var plat_len: float = SLOPE_START_Z - PLATFORM_Z
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, plat_len), Vector3(0.0, TOP_Y - 0.4, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.30, 0.32, 0.38))
-	_make_slab(Vector3(0.4, 1.8, plat_len), Vector3(HALF_W + 0.2, TOP_Y + 0.5, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
-	_make_slab(Vector3(0.4, 1.8, plat_len), Vector3(-HALF_W - 0.2, TOP_Y + 0.5, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.62, 0.65, 0.72))
+
 
 	_build_marks()
+
+
+func _build_side_wall(side: float) -> void:
+	# The coping used to be 24 thin boxes per side, each overlapping the deck and the
+	# next box. Standing next to that stack cost 38 ms of physics per frame - the
+	# solver spent it all pushing the capsule out of two coplanar colliders at once.
+	# One continuous triangle strip per side does the same job with one body, and the
+	# contact is a single, well-defined plane.
+	var x: float = side * (HALF_W + 0.45)
+	var zs: Array = []
+	var z: float = PLATFORM_Z
+	while z <= RUN_END_Z + 0.5:
+		zs.append(z)
+		z += 0.6
+	var n: int = zs.size()
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in n - 1:
+		var z0: float = float(zs[i])
+		var z1: float = float(zs[i + 1])
+		var a: Vector3 = Vector3(x, _surface_y(z0) - 0.25, z0)
+		var b: Vector3 = Vector3(x, _surface_y(z1) - 0.25, z1)
+		var c: Vector3 = Vector3(x, _surface_y(z0) + 1.9, z0)
+		var d: Vector3 = Vector3(x, _surface_y(z1) + 1.9, z1)
+		st.add_vertex(a)
+		st.add_vertex(c)
+		st.add_vertex(b)
+		st.add_vertex(b)
+		st.add_vertex(c)
+		st.add_vertex(d)
+	st.generate_normals()
+	var mesh: ArrayMesh = st.commit()
+	var visual: MeshInstance3D = MeshInstance3D.new()
+	visual.mesh = mesh
+	visual.material_override = _track_material(Color(0.62, 0.65, 0.72), 0.8)
+	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(visual)
+
+	var body: StaticBody3D = StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.physics_material_override = _track_physics
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	var concave: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
+	concave.backface_collision = true
+	var faces: PackedVector3Array = mesh.get_faces()
+	faces.reverse()
+	concave.set_faces(faces)
+	shape.shape = concave
+	body.add_child(shape)
+	add_child(body)
 
 
 func _build_marks() -> void:
@@ -549,6 +603,63 @@ func spawn_player() -> void:
 
 # --- hud -----------------------------------------------------------------
 
+var _pip_on: bool = false
+
+
+func _build_pip() -> void:
+	# A second camera in the corner: the race stays on the main view, the small view
+	# is what the object itself sees on the way down.
+	_pip_layer = CanvasLayer.new()
+	_pip_layer.layer = 40
+	add_child(_pip_layer)
+
+	var vp: SubViewport = SubViewport.new()
+	vp.size = Vector2i(352, 216)
+	vp.own_world_3d = false
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	var cam: Camera3D = Camera3D.new()
+	cam.fov = 82.0
+	cam.near = 0.05
+	cam.far = 260.0
+	vp.add_child(cam)
+	_pov_cam = cam
+
+	var box: SubViewportContainer = SubViewportContainer.new()
+	box.stretch = true
+	box.anchor_left = 1.0
+	box.anchor_right = 1.0
+	box.anchor_top = 0.0
+	box.anchor_bottom = 0.0
+	box.offset_left = -372.0
+	box.offset_right = -20.0
+	box.offset_top = 96.0
+	box.offset_bottom = 236.0
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(vp)
+	_pip_layer.add_child(box)
+
+
+func _update_pov() -> void:
+	if _pov_cam == null or _pov_rec.is_empty():
+		return
+	var body: RigidBody3D = _pov_rec.get("body", null) as RigidBody3D
+	if body == null or not is_instance_valid(body):
+		return
+	var v: Vector3 = body.linear_velocity
+	var dir: Vector3 = v.normalized() if v.length() > 1.2 else Vector3(0.0, -0.35, 1.0).normalized()
+	# Camera sits just above the prop's centre and looks where it is going: rigging the
+	# lens to the rigid body itself would spin the picture a full turn per metre.
+	var eye: Vector3 = body.global_position + Vector3.UP * 0.42 - dir * 0.7
+	if _pov_cam.global_position.distance_to(eye) > 3.0:
+		_pov_cam.global_position = eye
+	else:
+		_pov_cam.global_position = _pov_cam.global_position.lerp(eye, 0.35)
+	var look: Vector3 = _pov_cam.global_position + dir * 6.0
+	_pov_cam.look_at(look, Vector3.UP)
+
+
 func _build_hud() -> void:
 	_hud = CanvasLayer.new()
 	_hud.layer = 30
@@ -637,6 +748,7 @@ func _start_round() -> void:
 	_lift_held = false
 	_end_delay = 0.0
 	_racers.clear()
+	_pov_rec = {}
 	if _banner != null:
 		_banner.text = ""
 	for child in _rollers_root.get_children():
@@ -850,6 +962,12 @@ func _drop_all() -> void:
 	var drop: Vector3 = _drop_point
 	var lead: Dictionary = _add_racer("YOU", _armed_kind(), drop)
 	_racers.append(lead)
+	# The picture-in-picture rides the *player's own* prop, never an opponent's:
+	# in a session that is this machine's racer and nothing else.
+	_pov_rec = lead
+	if not _pip_on:
+		_pip_on = true
+		_build_pip()
 
 	for i in AI_COUNT:
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
@@ -902,10 +1020,10 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.name = "%s_%s" % [racer_name.replace(" ", ""), id]
 	body.mass = float(tuning["mass"])
 	body.linear_damp = float(tuning["damping"])
-	body.angular_damp = 0.12
+	body.angular_damp = 0.02
 	# Props are 1-3 kg toys on a 6.5 m ramp; without extra gravity they read as
 	# floaty. This only touches the racers, never the player's jump.
-	body.gravity_scale = 1.8
+	body.gravity_scale = 1.15
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
@@ -1088,6 +1206,7 @@ func _restart_match() -> void:
 
 
 func _process(delta: float) -> void:
+	_update_pov()
 	if input_sync != null:
 		input_sync.aiming = false
 

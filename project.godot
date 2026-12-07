@@ -200,7 +200,6 @@ toggle_debug={
 3d_physics/layer_2="Player"
 3d_physics/layer_3="Player Only"
 
-[physics]
 
 3d/physics_engine="Bullet"
 common/physics_interpolation=true
@@ -226,3 +225,7 @@ textures/vram_compression/import_etc2_astc=true
 lights_and_shadows/positional_shadow/atlas_quadrant_2_subdiv=2
 lights_and_shadows/positional_shadow/atlas_quadrant_3_subdiv=2
 environment/default_environment="res://default_env.tres"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
