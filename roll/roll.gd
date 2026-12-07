@@ -52,14 +52,14 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.60, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.54, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.60, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.56, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.54, "damping": 0.02},
-	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.54, "damping": 0.02},
-	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.50, "damping": 0.02},
-	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.54, "damping": 0.03}
+	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.72, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.66, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.72, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.68, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.66, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.66, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.62, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.66, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -197,7 +197,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	_track_physics.friction = 0.48
 	# Dead surfaces were the other half of "why doesn't it bounce": the deck had bounce
 	# 0, so every landing was a flat slap no matter what the prop's own elasticity was.
-	_track_physics.bounce = 0.64
+	_track_physics.bounce = 0.88
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -695,7 +695,6 @@ func _build_shelf() -> void:
 		card_mat.albedo_color = Color(1, 1, 1, 1)
 		card_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		card_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		card_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 		card_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		card.material_override = card_mat
 		holder.add_child(card)
@@ -785,10 +784,17 @@ func _update_cards() -> void:
 		# in rather than switching size at the end of the slide.
 		var sc: float = 1.0 / (1.0 + 0.52 * absf(d))
 		holder.scale = Vector3(sc, sc, sc)
-		holder.visible = absf(d) <= 1.6
+		# The whole card turns to face the camera, plate, model and label together. With
+		# only the plate billboarded, the plate rotated on its own and covered the prop
+		# standing in front of it - which is why models disappeared mid-slide.
+		var cam: Camera3D = get_viewport().get_camera_3d()
+		if cam != null:
+			var to_cam: Vector3 = cam.global_position - holder.position
+			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
+		holder.visible = absf(d) <= 2.35
 		var mat: StandardMaterial3D = holder.get_meta(&"card_mat", null) as StandardMaterial3D
 		if mat != null:
-			mat.albedo_color = Color(1, 1, 1, clampf(1.0 - 0.42 * absf(d), 0.35, 1.0))
+			mat.albedo_color = Color(1, 1, 1, clampf(1.0 - 0.38 * absf(d), 0.12, 1.0))
 
 
 func _rotate_items() -> void:
