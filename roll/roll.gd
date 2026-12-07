@@ -29,7 +29,7 @@ const TOP_Y: float = 9.2
 const SLOPE_START_Z: float = 0.0
 const SLOPE_END_Z: float = 9.2
 const SLOPE_DROP: float = 9.2
-const RUN_END_Z: float = 44.0
+const RUN_END_Z: float = 62.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
 
@@ -230,6 +230,7 @@ func _build_track() -> void:
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, deck_end + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
 	_build_side_wall(1.0)
 	_build_side_wall(-1.0)
+	_build_end_barrier()
 	_build_bumpers()
 
 	# Ground below and around the track, so the sides never read as empty void.
@@ -380,13 +381,50 @@ func _build_side_wall(side: float) -> void:
 	add_child(body)
 
 
+func _build_end_barrier() -> void:
+	# A back stop at the finish. Without one the flat run simply ends and the prop
+	# rolls off the edge into the field below, so the race finished with the thing
+	# falling out of view. Bouncy, so a fast prop slaps it and comes back into frame.
+	var body: StaticBody3D = StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.position = Vector3(0.0, 0.55, RUN_END_Z + 0.15)
+	var physics: PhysicsMaterial = PhysicsMaterial.new()
+	physics.friction = 0.35
+	physics.bounce = 0.55
+	body.physics_material_override = physics
+	var visual: MeshInstance3D = MeshInstance3D.new()
+	var mesh: BoxMesh = BoxMesh.new()
+	mesh.size = Vector3(HALF_W * 2.0 + 0.24, 4.0, 0.3)
+	visual.mesh = mesh
+	visual.material_override = _track_material(Color(0.72, 0.74, 0.80), 0.8)
+	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(visual)
+	# A hazard stripe at the base so the stop reads as a stop from a distance.
+	var stripe: MeshInstance3D = MeshInstance3D.new()
+	var stripe_mesh: BoxMesh = BoxMesh.new()
+	stripe_mesh.size = Vector3(HALF_W * 2.0 + 0.26, 0.3, 0.32)
+	stripe.mesh = stripe_mesh
+	stripe.material_override = _track_material(Color(0.95, 0.52, 0.16), 0.7)
+	stripe.position = Vector3(0.0, -1.6, 0.0)
+	stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(stripe)
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(HALF_W * 2.0 + 0.24, 4.0, 0.3)
+	shape.shape = box
+	body.add_child(shape)
+	add_child(body)
+
+
 func _build_bumpers() -> void:
 	# Traffic cones down the run. A wide empty lane rolls the prop in a straight line
 	# and nothing ever happens; these give it something to ricochet off, and the
 	# staggered spacing keeps it from being a slalom you can learn once.
 	var spots: Array = [
 		[15.0, -2.9], [19.5, 2.7], [24.0, 3.1], [28.5, -3.0],
-		[33.0, 2.8], [37.5, -2.6], [41.0, 3.2]
+		[33.0, 2.8], [37.5, -2.6], [41.0, 3.2], [45.5, -2.4],
+		[50.0, 2.9], [54.5, -3.1], [59.0, 2.2]
 	]
 	var cone_mat: StandardMaterial3D = _track_material(Color(0.95, 0.42, 0.12), 0.7)
 	for spot in spots:

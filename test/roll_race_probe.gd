@@ -36,5 +36,5 @@ func _physics_process(delta: float) -> void:
 		print("RACE t=%.1f x=%.1f z=%.1f y=%.2f vz=%.1f vy=%.1f spin=%.1f" % [
 			t, body.global_position.x, body.global_position.z, body.global_position.y,
 			body.linear_velocity.z, body.linear_velocity.y, body.angular_velocity.length()])
-	if t > 10.0:
+	if t > 13.0:
 		get_tree().quit()
