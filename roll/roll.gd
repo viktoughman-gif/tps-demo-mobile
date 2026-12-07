@@ -688,7 +688,7 @@ func _build_shelf() -> void:
 		# floating over it, at eye height.
 		var card: MeshInstance3D = MeshInstance3D.new()
 		var quad: QuadMesh = QuadMesh.new()
-		quad.size = Vector2(1.16, 1.44)
+		quad.size = Vector2(1.52, 1.90)
 		card.mesh = quad
 		var card_mat: StandardMaterial3D = StandardMaterial3D.new()
 		card_mat.albedo_texture = card_tex
@@ -702,8 +702,8 @@ func _build_shelf() -> void:
 		holder.set_meta(&"card_mat", card_mat)
 
 		var visual: Node3D = _make_item_visual(id)
-		visual.scale = Vector3(0.40, 0.40, 0.40)
-		visual.position = Vector3(0.0, 0.26, 0.08)
+		visual.scale = Vector3(0.50, 0.50, 0.50)
+		visual.position = Vector3(0.0, 0.34, 0.10)
 		holder.add_child(visual)
 		var vb: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
 		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.06, 0.18, 0.50)
@@ -718,7 +718,7 @@ func _build_shelf() -> void:
 		name_tag.outline_modulate = Color(0.02, 0.03, 0.06, 1.0)
 		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		name_tag.no_depth_test = true
-		name_tag.position = Vector3(0, -0.44, 0.07)
+		name_tag.position = Vector3(0, -0.62, 0.09)
 		holder.add_child(name_tag)
 		x += 1.3
 
@@ -767,23 +767,28 @@ func _update_cards() -> void:
 	# slide, so browsing reads as scrolling a shelf instead of teleporting.
 	if _shelf_root == null:
 		return
-	var step: float = 1.95
+	# Cards sit on a shallow arc in front of the player, and the one at the centre is
+	# magnified while its neighbours shrink away - the dock behaviour, not a row of
+	# panels standing in the air.
+	var radius: float = 4.6
+	var spread: float = 0.34
+	var centre: Vector3 = Vector3(0.0, TOP_Y + 1.95, -3.2)
 	for kind in ITEMS:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
 		if holder == null or not holder.visible:
 			continue
 		var slot: int = _round_items.find(str(kind))
 		var d: float = float(slot) - _carousel
-		holder.position = Vector3(d * step, TOP_Y + 1.55, -2.1)
-		var far: float = minf(absf(d), 1.0)
-		var sc: float = 1.0 - 0.26 * far
+		var ang: float = d * spread
+		holder.position = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
+		# Magnification follows distance from the centre, so the card grows as it slides
+		# in rather than switching size at the end of the slide.
+		var sc: float = 1.0 / (1.0 + 0.52 * absf(d))
 		holder.scale = Vector3(sc, sc, sc)
-		holder.visible = absf(d) <= 1.45
+		holder.visible = absf(d) <= 1.6
 		var mat: StandardMaterial3D = holder.get_meta(&"card_mat", null) as StandardMaterial3D
 		if mat != null:
-			mat.albedo_color = Color(1, 1, 1, 1.0 - 0.45 * far)
-			if absf(d) > 1.0:
-				mat.albedo_color = Color(0.82, 0.86, 0.95, 1.0 - 0.5 * far)
+			mat.albedo_color = Color(1, 1, 1, clampf(1.0 - 0.42 * absf(d), 0.35, 1.0))
 
 
 func _rotate_items() -> void:
@@ -1081,8 +1086,8 @@ func _build_hud() -> void:
 	root.add_child(_banner)
 
 	# Two arrows on top of the card strip: swipe or tap, whichever the player prefers.
-	_arrow_l = _make_arrow("◀", -1, root)
-	_arrow_r = _make_arrow("▶", 1, root)
+	_arrow_l = _make_arrow("<", -1, root)
+	_arrow_r = _make_arrow(">", 1, root)
 
 
 # --- round flow ----------------------------------------------------------
