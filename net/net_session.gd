@@ -737,9 +737,15 @@ func _rebuild_post() -> void:
 # ------------------------------------------------------------ live signal line
 
 func relay_switch(reason: String) -> void:
-	# Quota judged insufficient: move to the next candidate and re-establish the
-	# line there. The alternative is sitting on a relay that answers 429 to every
-	# knock for twelve hours.
+	# Only while idle. Once a room exists, hopping relays silently moved the room to
+	# another hostname: the guest stayed on the old one, read an empty board, and
+	# burned its whole join window on "could not connect". Two devices never agree
+	# on a switch, so the room must not move at all mid-session.
+	if room_code != "" or role != "off" or joined_flag:
+		_refuse_n = 0
+		_post_block_at = Time.get_ticks_msec() / 1000.0 + 4.0
+		_ad_fail_n = 0
+		return
 	relay_i = (relay_i + 1) % RELAYS.size()
 	RELAY = RELAYS[relay_i]
 	_refuse_n = 0
@@ -938,6 +944,21 @@ func _tick_peer_watch() -> void:
 	# guest then landed on a slot the transport still thought was taken, and the
 	# join failed until the zombie aged out - the "wait ten to thirty seconds"
 	# everybody hit after leaving and coming straight back.
+	if role == "host":
+		for tag in _links.keys():
+			var l: Dictionary = _links[tag]
+			var c = l.get("conn")
+			var st: int = -1
+			if c != null:
+				st = int(c.get_connection_state())
+			var age: float = Time.get_ticks_msec() / 1000.0 - float(l.get("born", 0.0))
+			var dead: bool = st == 3 or st == 4 or st == 5 \
+				or (st == -1 and age > 12.0) or (st == 0 and age > 15.0)
+			if dead:
+				# A link whose WebRTC channel died never answered again, so the same
+				# guest knocking was turned away by its own ghost.
+				_drop_link(tag)
+				status.emit("SLOT RECLAIMED  ·  %s" % tag.substr(0, 4))
 	if role != "host" or _peer_state_at.is_empty():
 		return
 	var now: int = Time.get_ticks_msec()
@@ -1742,6 +1763,8 @@ func send_damage(target: int, amount: int, by: int) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _net_damage(target: int, amount: int, by: int) -> void:
+	if multiplayer.is_server() and multiplayer.get_peers().size() > 1:
+		rpc("_net_damage", target, amount, by)
 	_apply_damage(target, amount, by)
 
 
@@ -1870,6 +1893,10 @@ func _tick_puppets(delta: float) -> void:
 func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String, aim: bool = false) -> void:
 	_peer_seen_at = Time.get_ticks_msec()
 	_peer_state_at[id] = _peer_seen_at
+	# Star, not mesh: every guest is only wired to the host. Without this hop the
+	# host saw three bodies while guest A and guest B never saw each other at all.
+	if id != local_id and multiplayer.is_server() and multiplayer.get_peers().size() > 1:
+		rpc("_net_state", id, pos, yaw, speed, on_floor, vy, skin, aim)
 	if id == local_id:
 		return
 	var body: Node3D = _ensure_puppet(id)
@@ -2093,6 +2120,8 @@ func send_impact(pos: Vector3) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _net_impact(pos: Vector3) -> void:
+	if multiplayer.is_server() and multiplayer.get_peers().size() > 1:
+		rpc("_net_impact", pos)
 	if not joined_flag:
 		return
 	_spawn_impact_visual(pos)
@@ -2185,6 +2214,8 @@ func send_shot(origin: Vector3, dir: Vector3) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _net_shot(id: int, origin: Vector3, dir: Vector3) -> void:
+	if multiplayer.is_server() and multiplayer.get_peers().size() > 1:
+		rpc("_net_shot", id, origin, dir)
 	if id == local_id or not joined_flag:
 		return
 	if _stage == null or not is_instance_valid(_stage):

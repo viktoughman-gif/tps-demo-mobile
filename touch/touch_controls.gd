@@ -38,6 +38,12 @@ var roll_ui: bool = false
 
 func _ready() -> void:
 	add_to_group(&"touch_ui")
+	# A desktop browser has no thumbs: the pads and the aim/jump discs were drawn on
+	# a MacBook identical to the phone layout, sitting on top of the mouse controls.
+	if not OS.has_feature("mobile") and not DisplayServer.is_touchscreen_available():
+		visible = false
+		set_process_input(false)
+		return
 	if OS.has_feature("web"):
 		get_tree().node_added.connect(_on_node_added)
 	layer = 20
