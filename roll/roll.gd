@@ -26,13 +26,17 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 const TOP_Y: float = 12.5
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
-const SLOPE_START_Z: float = 1.8
+const SLOPE_START_Z: float = 0.0
 # The table at the lip is tilted a hair, so a prop that lands dead flat still rolls on
 # to the edge under nothing but gravity.
-const TABLE_DROP: float = 0.50
+const TABLE_DROP: float = 0.0
 # The tilt starts behind the release point, so a prop that bounces *backwards* still
 # lands on a slope and rolls forward again instead of settling on a flat shelf.
-const TABLE_BACK_Z: float = -1.2
+const TABLE_BACK_Z: float = 0.0
+# Release speed. "Drag to aim, release to drop" means the release is a throw, not a
+# still drop: without a push, a prop released dead centre on a flat deck stays there
+# forever, because gravity alone has no horizontal component to start it moving.
+const THROW_SPEED: float = 4.2
 const SLOPE_END_Z: float = 9.2
 const SLOPE_DROP: float = 12.5
 const RUN_END_Z: float = 62.0
@@ -48,14 +52,14 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.34, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.30, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.26, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.30, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.20, "damping": 0.02},
-	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.22, "damping": 0.02},
-	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.16, "damping": 0.02},
-	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.20, "damping": 0.03}
+	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.60, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.54, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.60, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.56, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.54, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.54, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.50, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.54, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -189,7 +193,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	_track_physics.friction = 0.48
 	# Dead surfaces were the other half of "why doesn't it bounce": the deck had bounce
 	# 0, so every landing was a flat slap no matter what the prop's own elasticity was.
-	_track_physics.bounce = 0.38
+	_track_physics.bounce = 0.64
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -221,9 +225,6 @@ func _surface_y(z: float) -> float:
 	# downhill. On flat ground the same prop clears the surface and the bounce reads.
 	if z <= TABLE_BACK_Z:
 		return TOP_Y
-	if z <= SLOPE_START_Z:
-		var u: float = (z - TABLE_BACK_Z) / (SLOPE_START_Z - TABLE_BACK_Z)
-		return TOP_Y - TABLE_DROP * u
 	var r: float = SLOPE_END_Z - SLOPE_START_Z
 	if z >= SLOPE_END_Z:
 		return 0.0
@@ -269,7 +270,7 @@ func _build_track() -> void:
 	add_child(ground)
 
 	# The flat bank at the very top, behind where everyone lines up.
-	var plat_len: float = TABLE_BACK_Z - PLATFORM_Z
+	var plat_len: float = -PLATFORM_Z
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, plat_len), Vector3(0.0, TOP_Y - 0.4, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.30, 0.32, 0.38))
 
 
@@ -349,8 +350,8 @@ func _build_side_wall(side: float) -> void:
 		# Inner face (towards the track), then the cap, then the outer face.
 		var i0: float = _surface_y(z0) - 1.45
 		var i1: float = _surface_y(z1) - 1.45
-		var t0: float = _surface_y(z0) + 1.55
-		var t1: float = _surface_y(z1) + 1.55
+		var t0: float = _surface_y(z0) + 3.40
+		var t1: float = _surface_y(z1) + 3.40
 		for pair in [[x_in, x_in], [x_in, x_out], [x_out, x_out]]:
 			var xa: float = float(pair[0])
 			var xb: float = float(pair[1])
@@ -386,11 +387,14 @@ func _build_side_wall(side: float) -> void:
 	body.collision_layer = 1
 	body.collision_mask = 0
 	body.physics_material_override = _track_physics
+	# One closed box for the whole side, straight and taller than any bounce. A concave
+	# triangle strip is a zero-volume surface: at 20 m/s a prop passed through it and
+	# ended up off the course, and the solver has to guess which side it is on.
 	var shape: CollisionShape3D = CollisionShape3D.new()
-	var concave: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
-	concave.backface_collision = true
-	concave.set_faces(mesh.get_faces())
-	shape.shape = concave
+	var slab: BoxShape3D = BoxShape3D.new()
+	slab.size = Vector3(0.30, TOP_Y + 5.0, RUN_END_Z + 0.6 - PLATFORM_Z)
+	shape.shape = slab
+	shape.position = Vector3(side * (HALF_W + 0.03), TOP_Y * 0.5 - 1.5, (RUN_END_Z + 0.6 + PLATFORM_Z) * 0.5)
 	body.add_child(shape)
 	add_child(body)
 
@@ -1309,6 +1313,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# sticks, and stops in the same place - a crate never shows its edges, a barrel
 	# never shows its side, so all five "feel" identical no matter what shape they are.
 	body.rotation_degrees = Vector3(randf_range(-22.0, 22.0), randf_range(-180.0, 180.0), randf_range(-22.0, 22.0))
+	body.linear_velocity = Vector3(randf_range(-0.4, 0.4), 0.0, THROW_SPEED)
 
 	var visual: Node3D = _make_item_visual(id)
 	body.add_child(visual)

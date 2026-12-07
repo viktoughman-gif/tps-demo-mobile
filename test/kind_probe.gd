@@ -9,7 +9,7 @@ func _ready() -> void:
 		add_child(scene)
 		await get_tree().process_frame
 		await get_tree().process_frame
-		var rec: Dictionary = scene.call("_add_racer", "P", kind, Vector3(0.0, 12.5 + 14.0, 0.35))
+		var rec: Dictionary = scene.call("_add_racer", "P", kind, Vector3(0.0, 12.5 + 14.0, 0.55))
 		var body: RigidBody3D = rec["body"]
 		var t: float = 0.0
 		var tick: float = 0.0
