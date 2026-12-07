@@ -26,7 +26,13 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 const TOP_Y: float = 12.5
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
-const SLOPE_START_Z: float = 0.0
+const SLOPE_START_Z: float = 1.8
+# The table at the lip is tilted a hair, so a prop that lands dead flat still rolls on
+# to the edge under nothing but gravity.
+const TABLE_DROP: float = 0.50
+# The tilt starts behind the release point, so a prop that bounces *backwards* still
+# lands on a slope and rolls forward again instead of settling on a flat shelf.
+const TABLE_BACK_Z: float = -1.2
 const SLOPE_END_Z: float = 9.2
 const SLOPE_DROP: float = 12.5
 const RUN_END_Z: float = 62.0
@@ -35,7 +41,7 @@ const PLATFORM_Z: float = -18.0
 
 const ROUNDS: int = 5
 const AI_COUNT: int = 3
-const DROP_HEIGHT: float = 8.0
+const DROP_HEIGHT: float = 14.0
 
 const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
 
@@ -209,16 +215,23 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 
 
 func _surface_y(z: float) -> float:
-	# Height of the running surface: plateau, then the quarter-pipe arc, then the flat.
-	if z <= SLOPE_START_Z:
+	# Height of the running surface: plateau, then a short flat table, then the arc,
+	# then the run. The table matters: a prop dropped straight onto a 70-degree arc
+	# just skids down it, whatever its bounce, because the contact normal points
+	# downhill. On flat ground the same prop clears the surface and the bounce reads.
+	if z <= TABLE_BACK_Z:
 		return TOP_Y
+	if z <= SLOPE_START_Z:
+		var u: float = (z - TABLE_BACK_Z) / (SLOPE_START_Z - TABLE_BACK_Z)
+		return TOP_Y - TABLE_DROP * u
 	var r: float = SLOPE_END_Z - SLOPE_START_Z
-	if z >= r:
+	if z >= SLOPE_END_Z:
 		return 0.0
-	var t: float = 1.0 - z / r
-	# Dropping SLOPE_DROP over SLOPE_END_Z of horizontal means an ellipse, not a
-	# circle: steep where it matters (the lip) and still curving out at the bottom.
-	return TOP_Y - SLOPE_DROP * sqrt(maxf(0.0, 1.0 - t * t))
+	var t: float = 1.0 - (z - SLOPE_START_Z) / r
+	var start: float = TOP_Y - TABLE_DROP
+	# Dropping start over SLOPE_END_Z of horizontal means an ellipse, not a circle:
+	# steep where it matters (the lip) and still curving out at the bottom.
+	return start - start * sqrt(maxf(0.0, 1.0 - t * t))
 
 
 func _build_track() -> void:
@@ -250,22 +263,13 @@ func _build_track() -> void:
 	ground_visual.mesh = ground_mesh
 	ground_visual.material_override = _track_material(Color(0.13, 0.15, 0.18), 0.95)
 	ground.add_child(ground_visual)
-	# Solid, or the prop drops off the far lip and keeps going down forever - "it fell
-	# through the map" rather than "it landed and bounced around".
-	var ground_physics: PhysicsMaterial = PhysicsMaterial.new()
-	ground_physics.friction = 0.55
-	ground_physics.bounce = 0.45
-	ground.physics_material_override = ground_physics
-	var ground_shape: CollisionShape3D = CollisionShape3D.new()
-	var ground_box: BoxShape3D = BoxShape3D.new()
-	ground_box.size = Vector3(600.0, 1.0, 500.0)
-	ground_shape.shape = ground_box
-	ground_shape.position = Vector3(0.0, -0.5, 0.0)
-	ground.add_child(ground_shape)
+	# Scenery only, deliberately without collision: as a solid floor 1.4 m *below* the
+	# deck it caught anything that left the track and left the player stranded underneath
+	# with no way back up. Anything that falls now drops through it and is recovered.
 	add_child(ground)
 
 	# The flat bank at the very top, behind where everyone lines up.
-	var plat_len: float = SLOPE_START_Z - PLATFORM_Z
+	var plat_len: float = TABLE_BACK_Z - PLATFORM_Z
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, plat_len), Vector3(0.0, TOP_Y - 0.4, PLATFORM_Z + plat_len * 0.5), Vector3.ZERO, Color(0.30, 0.32, 0.38))
 
 
@@ -1290,7 +1294,10 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# Pure gravity, just a heavier planet. 9.8 m/s^2 is correct for Earth and wrong for
 	# a game; Roblox's default 196.2 studs/s^2 converts to roughly 5x real gravity, and
 	# that is the feel being matched here. Still only gravity, no impulse at release.
-	body.gravity_scale = 5.0
+	body.gravity_scale = 2.0
+	# At 20-25 m/s a prop moves 0.4 m per physics step: thicker moves straight through
+	# a 0.24 m wall between two frames and ends up off the side of the course.
+	body.continuous_cd = true
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
@@ -1584,6 +1591,7 @@ func _process(delta: float) -> void:
 	_tick_remote(delta)
 	_send_roll(delta)
 	_tick_lift()
+	_keep_on_map()
 	if input_sync != null:
 		input_sync.aiming = false
 
@@ -1693,6 +1701,16 @@ func _plate_texture() -> ImageTexture:
 			else:
 				img.set_pixel(x, y, Color(0.03, 0.04, 0.07, 0.93))
 	return ImageTexture.create_from_image(img)
+
+
+func _keep_on_map() -> void:
+	# The big plate below is scenery, not a floor: leaving the deck is a fall, and a
+	# fall with no way back up is a dead end. Put them back on the bank instead.
+	if player == null or not is_instance_valid(player):
+		return
+	if player.global_position.y < -1.5:
+		player.global_position = Vector3(0.0, TOP_Y + 0.5, -3.4)
+		player.velocity = Vector3.ZERO
 
 
 func _tick_lift() -> void:
