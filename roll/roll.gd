@@ -42,14 +42,14 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.0, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.28, "bounce": 0.14, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.30, "bounce": 0.08, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.28, "bounce": 0.10, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.26, "bounce": 0.06, "damping": 0.08},
-	"crate": {"mass": 1.6, "friction": 0.26, "bounce": 0.06, "damping": 0.05},
-	"container": {"mass": 3.0, "friction": 0.22, "bounce": 0.05, "damping": 0.06},
-	"trolley": {"mass": 2.4, "friction": 0.24, "bounce": 0.05, "damping": 0.09}
+	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.34, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.28, "bounce": 0.30, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.30, "bounce": 0.26, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.28, "bounce": 0.30, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.26, "bounce": 0.20, "damping": 0.08},
+	"crate": {"mass": 1.6, "friction": 0.26, "bounce": 0.22, "damping": 0.05},
+	"container": {"mass": 3.0, "friction": 0.22, "bounce": 0.16, "damping": 0.06},
+	"trolley": {"mass": 2.4, "friction": 0.24, "bounce": 0.20, "damping": 0.09}
 }
 
 var player: CharacterBody3D = null
@@ -228,6 +228,7 @@ func _build_track() -> void:
 	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, deck_end + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
 	_build_side_wall(1.0)
 	_build_side_wall(-1.0)
+	_build_bumpers()
 
 	# Ground below and around the track, so the sides never read as empty void.
 	var ground: StaticBody3D = StaticBody3D.new()
@@ -240,6 +241,18 @@ func _build_track() -> void:
 	ground_visual.mesh = ground_mesh
 	ground_visual.material_override = _track_material(Color(0.13, 0.15, 0.18), 0.95)
 	ground.add_child(ground_visual)
+	# Solid, or the prop drops off the far lip and keeps going down forever - "it fell
+	# through the map" rather than "it landed and bounced around".
+	var ground_physics: PhysicsMaterial = PhysicsMaterial.new()
+	ground_physics.friction = 0.55
+	ground_physics.bounce = 0.45
+	ground.physics_material_override = ground_physics
+	var ground_shape: CollisionShape3D = CollisionShape3D.new()
+	var ground_box: BoxShape3D = BoxShape3D.new()
+	ground_box.size = Vector3(600.0, 1.0, 500.0)
+	ground_shape.shape = ground_box
+	ground_shape.position = Vector3(0.0, -0.5, 0.0)
+	ground.add_child(ground_shape)
 	add_child(ground)
 
 	# The flat bank at the very top, behind where everyone lines up.
@@ -300,7 +313,11 @@ func _build_side_wall(side: float) -> void:
 	# solver spent it all pushing the capsule out of two coplanar colliders at once.
 	# One continuous triangle strip per side does the same job with one body, and the
 	# contact is a single, well-defined plane.
-	var x: float = side * HALF_W
+	# A wall only 0 m thick sat exactly on the deck's edge plane, so the slab's side face
+	# and the wall quad were the same pixels and flickered at the bottom half. Giving it
+	# real thickness puts the deck edge *inside* the wall, hidden by the near face.
+	var x_in: float = side * (HALF_W - 0.12)
+	var x_out: float = side * (HALF_W + 0.12)
 	var zs: Array = []
 	var z: float = PLATFORM_Z
 	while z <= RUN_END_Z + 0.5:
@@ -312,16 +329,30 @@ func _build_side_wall(side: float) -> void:
 	for i in n - 1:
 		var z0: float = float(zs[i])
 		var z1: float = float(zs[i + 1])
-		var a: Vector3 = Vector3(x, _surface_y(z0) - 1.3, z0)
-		var b: Vector3 = Vector3(x, _surface_y(z1) - 1.3, z1)
-		var c: Vector3 = Vector3(x, _surface_y(z0) + 1.6, z0)
-		var d: Vector3 = Vector3(x, _surface_y(z1) + 1.6, z1)
-		st.add_vertex(a)
-		st.add_vertex(b)
-		st.add_vertex(c)
-		st.add_vertex(b)
-		st.add_vertex(d)
-		st.add_vertex(c)
+		# Inner face (towards the track), then the cap, then the outer face.
+		var i0: float = _surface_y(z0) - 1.45
+		var i1: float = _surface_y(z1) - 1.45
+		var t0: float = _surface_y(z0) + 1.55
+		var t1: float = _surface_y(z1) + 1.55
+		for pair in [[x_in, x_in], [x_in, x_out], [x_out, x_out]]:
+			var xa: float = float(pair[0])
+			var xb: float = float(pair[1])
+			if xa == xb:
+				# vertical face: bottom to top on one plane
+				st.add_vertex(Vector3(xa, i0, z0))
+				st.add_vertex(Vector3(xa, i1, z1))
+				st.add_vertex(Vector3(xa, t0, z0))
+				st.add_vertex(Vector3(xa, i1, z1))
+				st.add_vertex(Vector3(xa, t1, z1))
+				st.add_vertex(Vector3(xa, t0, z0))
+			else:
+				# horizontal cap between the two faces
+				st.add_vertex(Vector3(xa, t0, z0))
+				st.add_vertex(Vector3(xb, t1, z1))
+				st.add_vertex(Vector3(xa, t1, z1))
+				st.add_vertex(Vector3(xa, t0, z0))
+				st.add_vertex(Vector3(xb, t0, z0))
+				st.add_vertex(Vector3(xb, t1, z1))
 	st.generate_normals()
 	var mesh: ArrayMesh = st.commit()
 	var visual: MeshInstance3D = MeshInstance3D.new()
@@ -345,6 +376,46 @@ func _build_side_wall(side: float) -> void:
 	shape.shape = concave
 	body.add_child(shape)
 	add_child(body)
+
+
+func _build_bumpers() -> void:
+	# Traffic cones down the run. A wide empty lane rolls the prop in a straight line
+	# and nothing ever happens; these give it something to ricochet off, and the
+	# staggered spacing keeps it from being a slalom you can learn once.
+	var spots: Array = [
+		[15.0, -2.9], [19.5, 2.7], [24.0, 3.1], [28.5, -3.0],
+		[33.0, 2.8], [37.5, -2.6], [41.0, 3.2]
+	]
+	var cone_mat: StandardMaterial3D = _track_material(Color(0.95, 0.42, 0.12), 0.7)
+	for spot in spots:
+		var z: float = float(spot[0])
+		var x: float = float(spot[1])
+		var body: StaticBody3D = StaticBody3D.new()
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.position = Vector3(x, 0.40, z)
+		var physics: PhysicsMaterial = PhysicsMaterial.new()
+		physics.friction = 0.05
+		physics.bounce = 0.45
+		body.physics_material_override = physics
+		var visual: MeshInstance3D = MeshInstance3D.new()
+		var mesh: CylinderMesh = CylinderMesh.new()
+		mesh.top_radius = 0.07
+		mesh.bottom_radius = 0.34
+		mesh.height = 0.9
+		visual.mesh = mesh
+		visual.material_override = cone_mat
+		visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		body.add_child(visual)
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		# A round bumper, not a box: a cylinder edge catches the prop head-on and eats
+		# every m/s it arrived with, which reads as "it hit a wall and died". A sphere
+		# deflects it sideways and keeps the run going.
+		var dome: SphereShape3D = SphereShape3D.new()
+		dome.radius = 0.32
+		shape.shape = dome
+		body.add_child(shape)
+		add_child(body)
 
 
 func _build_marks() -> void:

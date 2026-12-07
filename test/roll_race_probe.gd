@@ -33,8 +33,8 @@ func _physics_process(delta: float) -> void:
 	tick += delta
 	if tick >= 0.5:
 		tick = 0.0
-		print("RACE t=%.1f z=%.1f y=%.2f vz=%.1f spin=%.1f" % [
-			t, body.global_position.z, body.global_position.y,
-			body.linear_velocity.z, body.angular_velocity.length()])
-	if t > 6.0:
+		print("RACE t=%.1f x=%.1f z=%.1f y=%.2f vz=%.1f vy=%.1f spin=%.1f" % [
+			t, body.global_position.x, body.global_position.z, body.global_position.y,
+			body.linear_velocity.z, body.linear_velocity.y, body.angular_velocity.length()])
+	if t > 10.0:
 		get_tree().quit()
