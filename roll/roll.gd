@@ -35,7 +35,7 @@ const PLATFORM_Z: float = -18.0
 
 const ROUNDS: int = 5
 const AI_COUNT: int = 3
-const DROP_HEIGHT: float = 2.6
+const DROP_HEIGHT: float = 8.0
 
 const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
 
@@ -182,7 +182,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	_track_physics.friction = 0.48
 	# Dead surfaces were the other half of "why doesn't it bounce": the deck had bounce
 	# 0, so every landing was a flat slap no matter what the prop's own elasticity was.
-	_track_physics.bounce = 0.22
+	_track_physics.bounce = 0.38
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
