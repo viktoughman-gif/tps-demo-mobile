@@ -35,13 +35,17 @@ var _aim_on: bool = false
 # hidden there: one button must not both fire the gun and launch a roller.
 var roll_ui: bool = false
 
+var _pc_button: Button = null
+
 
 func _ready() -> void:
 	add_to_group(&"touch_ui")
 	# A desktop browser has no thumbs: the pads and the aim/jump discs were drawn on
 	# a MacBook identical to the phone layout, sitting on top of the mouse controls.
 	if not OS.has_feature("mobile") and not DisplayServer.is_touchscreen_available():
-		visible = false
+		# Desktop: the pads and discs make no sense there, but the view switch does,
+		# so one small chip stays in the corner instead of the whole touch layer.
+		_pc_view_button()
 		set_process_input(false)
 		return
 	if OS.has_feature("web"):
@@ -147,6 +151,42 @@ func blocks_world(pos: Vector2) -> bool:
 		if pos.distance_to(data["pos"]) <= float(data["r"]) * 1.2:
 			return true
 	return false
+
+
+func _pc_view_button() -> void:
+	var b: Button = Button.new()
+	b.name = "ViewToggle"
+	b.focus_mode = Control.FOCUS_NONE
+	b.anchor_left = 1.0
+	b.anchor_right = 1.0
+	b.offset_left = -100.0
+	b.offset_right = -18.0
+	b.offset_top = 16.0
+	b.offset_bottom = 62.0
+	b.add_theme_font_size_override("font_size", 19)
+	b.pressed.connect(func() -> void:
+		var s: Node = _sync()
+		if s != null and s.has_method(&"toggle_first_person"):
+			s.toggle_first_person()
+		b.text = "1P" if (s != null and s.has_method(&"is_first_person") and s.is_first_person()) else "3P"
+	)
+	add_child(b)
+	b.text = "1P" if _is_fp() else "3P"
+	_pc_button = b
+	get_tree().process_frame.connect(_pc_button_refresh)
+
+
+func _is_fp() -> bool:
+	var s: Node = _sync()
+	return s != null and s.has_method(&"is_first_person") and bool(s.is_first_person())
+
+
+func _pc_button_refresh() -> void:
+	# The key and the chip drive the same flag, so the label follows whatever was
+	# used last instead of only updating when the chip is clicked.
+	if _pc_button == null or not is_instance_valid(_pc_button):
+		return
+	_pc_button.text = "1P" if _is_fp() else "3P"
 
 
 func _sync() -> Node:

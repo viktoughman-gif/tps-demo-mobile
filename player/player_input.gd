@@ -902,6 +902,13 @@ func is_first_person() -> bool:
 func _input(input_event: InputEvent) -> void:
 	if not _owned:
 		return
+	if input_event is InputEventKey and input_event.pressed and not input_event.echo \
+			and (input_event as InputEventKey).keycode == KEY_V:
+		# V, not Tab: Tab is the inventory/panel key in every shooter and browsers
+		# still like to hand it to focus navigation. V sits next to WASD and is
+		# what PUBG/Fortnite use for the same switch.
+		toggle_first_person()
+		return
 	if input_event is InputEventMouseMotion:
 		# On a touch device the mouse events are synthetic (emulated from touch),
 		# so they would rotate the camera while the stick is being dragged.
