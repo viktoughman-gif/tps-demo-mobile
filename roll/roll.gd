@@ -42,7 +42,7 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.15, "bounce": 0.0, "damping": 0.0},
+	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.0, "damping": 0.0},
 	"torus": {"mass": 1.1, "friction": 0.28, "bounce": 0.14, "damping": 0.03},
 	"barrel": {"mass": 2.4, "friction": 0.30, "bounce": 0.08, "damping": 0.02},
 	"gastank": {"mass": 1.9, "friction": 0.28, "bounce": 0.10, "damping": 0.04},
@@ -58,6 +58,8 @@ var _rollers_root: Node3D = null
 var _pov_cam: Camera3D = null
 var _pip_layer: CanvasLayer = null
 var _pov_rec: Dictionary = {}
+var _remote: Dictionary = {}
+var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
 var _marker: Node3D = null
 var _ghost: Node3D = null
@@ -105,6 +107,8 @@ func _ready() -> void:
 		_build_hud()
 	spawn_player()
 	Net.register_stage(self)
+	if Net.has_signal("roll_state"):
+		Net.roll_state.connect(_on_remote_roll)
 	_build_lift()
 	_start_round()
 
@@ -173,7 +177,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 		# A 0.08 deck is ice: a sphere slid down the ramp without ever turning, which
 	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
 	# thing that decides distance, not the lack of friction.
-	_track_physics.friction = 0.28
+	_track_physics.friction = 0.60
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -217,8 +221,11 @@ func _build_track() -> void:
 	# which is exactly what reads as "no weight".
 	_build_arc_deck(r)
 
-	var run_len: float = RUN_END_Z - r
-	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, r + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
+	# The arc deck runs 0.8 m past the lip; the flat slab starts where it ends, or two
+	# coplanar surfaces fight over every pixel and the seam flickers.
+	var deck_end: float = r + 0.8
+	var run_len: float = RUN_END_Z - deck_end
+	_make_slab(Vector3(HALF_W * 2.0, 0.8, run_len), Vector3(0.0, -0.4, deck_end + run_len * 0.5), Vector3.ZERO, Color(0.29, 0.31, 0.37))
 	_build_side_wall(1.0)
 	_build_side_wall(-1.0)
 
@@ -293,7 +300,7 @@ func _build_side_wall(side: float) -> void:
 	# solver spent it all pushing the capsule out of two coplanar colliders at once.
 	# One continuous triangle strip per side does the same job with one body, and the
 	# contact is a single, well-defined plane.
-	var x: float = side * (HALF_W + 0.45)
+	var x: float = side * HALF_W
 	var zs: Array = []
 	var z: float = PLATFORM_Z
 	while z <= RUN_END_Z + 0.5:
@@ -305,10 +312,10 @@ func _build_side_wall(side: float) -> void:
 	for i in n - 1:
 		var z0: float = float(zs[i])
 		var z1: float = float(zs[i + 1])
-		var a: Vector3 = Vector3(x, _surface_y(z0) - 0.25, z0)
-		var b: Vector3 = Vector3(x, _surface_y(z1) - 0.25, z1)
-		var c: Vector3 = Vector3(x, _surface_y(z0) + 1.9, z0)
-		var d: Vector3 = Vector3(x, _surface_y(z1) + 1.9, z1)
+		var a: Vector3 = Vector3(x, _surface_y(z0) - 1.3, z0)
+		var b: Vector3 = Vector3(x, _surface_y(z1) - 1.3, z1)
+		var c: Vector3 = Vector3(x, _surface_y(z0) + 1.6, z0)
+		var d: Vector3 = Vector3(x, _surface_y(z1) + 1.6, z1)
 		st.add_vertex(a)
 		st.add_vertex(b)
 		st.add_vertex(c)
@@ -437,14 +444,30 @@ func _true_shapes(kind: String) -> Array:
 	# Collision taken from the object itself instead of a guessed box or cylinder:
 	# every mesh of the prop is turned into a convex shape in its own place on the
 	# model, so a barrel collides like a barrel and a trolley like a trolley.
+	if kind == "torus":
+		# A convex hull of a ring closes the hole and turns it into a disc, so the one
+		# prop that is supposed to wobble like a tyre would glide like a plate. A ring
+		# of overlapping spheres keeps the hole and the tube, so it rocks on its rim.
+		var ring_vis: Node3D = _make_item_visual(kind)
+		var ring_bb: AABB = _walk_aabb(ring_vis, Transform3D.IDENTITY)
+		var outer: float = maxf(ring_bb.size.x, ring_bb.size.z) * 0.5
+		var tube: float = maxf(ring_bb.size.y * 0.5, 0.05)
+		var ring_r: float = maxf(outer - tube, tube * 0.85)
+		var ring_out: Array = []
+		var ring_n: int = 14
+		for i in ring_n:
+			var ang: float = TAU * float(i) / float(ring_n)
+			var ball_shape: SphereShape3D = SphereShape3D.new()
+			ball_shape.radius = tube * 0.98
+			var at: Vector3 = Vector3(cos(ang) * ring_r, 0.0, sin(ang) * ring_r)
+			ring_out.append([Transform3D(Basis.IDENTITY, at), ball_shape])
+		return ring_out
 	if kind == "sphere":
-		# A convex hull of a sphere is a faceted polyhedron: it rolls on its facets,
-		# slipping and braking the whole way down. The one prop that exists to roll
-		# gets an analytic sphere instead.
-		var ball: Node3D = _make_item_visual(kind)
-		var bb: AABB = _walk_aabb(ball, Transform3D.IDENTITY)
+		# The ball keeps a real spherical surface: its mesh hull rests on a facet and
+		# dies 13 m down. Radius is the authored one, in metres of the normalised
+		# model - measuring it back out of the scaled visual gave a marble.
 		var sp: SphereShape3D = SphereShape3D.new()
-		sp.radius = maxf(bb.size.x, maxf(bb.size.y, bb.size.z)) * 0.5 * ball.scale.x
+		sp.radius = 0.48
 		return [[Transform3D(), sp]]
 	var visual: Node3D = _make_item_visual(kind)
 	var out: Array = []
@@ -824,6 +847,7 @@ func _start_round() -> void:
 		_banner.text = ""
 	for child in _rollers_root.get_children():
 		child.queue_free()
+	_remote.clear()
 	_clear_ghost()
 	# Opponents pick before the drop, so the player can read the field and answer it.
 	_ai_picks = []
@@ -1041,7 +1065,9 @@ func _drop_all() -> void:
 		_pip_on = true
 		_build_pip()
 
-	for i in AI_COUNT:
+	# A human who joins takes a CPU's place on the line-up instead of racing beside an
+	# extra bot: the field stays four wide.
+	for i in AI_COUNT - _remote_count():
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
 		var lane: float = -3.6 + 2.4 * float(i)
 		var at: Vector3 = Vector3(lane, _surface_y(0.35) + DROP_HEIGHT, 0.35)
@@ -1181,6 +1207,70 @@ func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
 	Input.vibrate_handheld(ms, amp)
 
 
+func _on_remote_roll(id: int, pos: Vector3, quat: Quaternion, vel: Vector3, kind: String) -> void:
+	# Somebody else's prop: a visual copy that follows the packets, no physics, no
+	# contacts, so it cannot fight the local simulation.
+	if id == Net.local_id or _state != "run":
+		return
+	var entry: Dictionary = _remote.get(id, {})
+	if entry.is_empty() or str(entry.get("kind", "")) != kind:
+		if not entry.is_empty():
+			(entry["node"] as Node).queue_free()
+		var node: Node3D = Node3D.new()
+		node.name = "Remote%d" % id
+		var visual: Node3D = _make_item_visual(kind)
+		node.add_child(visual)
+		var tag: Label3D = Label3D.new()
+		tag.text = "P%d" % id
+		tag.font_size = 64
+		tag.pixel_size = 0.0058
+		tag.modulate = Color(0.55, 0.92, 1.0)
+		tag.outline_size = 18
+		tag.outline_modulate = Color(0.02, 0.03, 0.05, 0.95)
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.position = Vector3(0, 1.2, 0)
+		node.add_child(tag)
+		_rollers_root.add_child(node)
+		entry = {"node": node, "kind": kind, "pos": pos, "quat": quat, "dist": 0.0}
+		_remote[id] = entry
+	entry["pos"] = pos
+	entry["quat"] = quat
+	entry["dist"] = maxf(float(entry.get("dist", 0.0)), pos.z)
+
+
+func _tick_remote(delta: float) -> void:
+	for id in _remote.keys():
+		var e: Dictionary = _remote[id]
+		var node: Node3D = e.get("node", null)
+		if node == null or not is_instance_valid(node):
+			_remote.erase(id)
+			continue
+		# Interpolated, not snapped: packets arrive at 12 Hz and a rigid body at 60.
+		node.global_position = node.global_position.lerp(e["pos"], 1.0 - exp(-9.0 * delta))
+		node.quaternion = node.quaternion.slerp(e["quat"], 1.0 - exp(-9.0 * delta))
+
+
+func _send_roll(delta: float) -> void:
+	if _state != "run" or _pov_rec.is_empty():
+		return
+	_roll_send_t += delta
+	if _roll_send_t < 0.08:
+		return
+	_roll_send_t = 0.0
+	var body: RigidBody3D = _pov_rec.get("body", null) as RigidBody3D
+	if body == null or not is_instance_valid(body):
+		return
+	Net.send_roll(body.global_position, body.quaternion, body.linear_velocity, str(_pov_rec.get("id", "sphere")))
+
+
+func _remote_count() -> int:
+	# Counted from the room, not from received packets: the line-up has to be decided
+	# before anyone drops, or the first round still runs with a full set of bots.
+	var humans: int = maxi(0, int(Net.player_count()) - 1)
+	return mini(humans, AI_COUNT)
+
+
 func _track_rollers(delta: float) -> void:
 	for rec in _racers:
 		if rec["done"]:
@@ -1304,6 +1394,8 @@ func _restart_match() -> void:
 
 func _process(delta: float) -> void:
 	_update_pov(delta)
+	_tick_remote(delta)
+	_send_roll(delta)
 	if input_sync != null:
 		input_sync.aiming = false
 
@@ -1351,13 +1443,15 @@ func _build_lift() -> void:
 
 	var quad: MeshInstance3D = MeshInstance3D.new()
 	var quad_mesh: QuadMesh = QuadMesh.new()
-	quad_mesh.size = Vector2(1.55, 0.46)
+	quad_mesh.size = Vector2(1.72, 0.58)
 	quad.mesh = quad_mesh
 	_lift_paint = StandardMaterial3D.new()
 	# White type on a bright emissive orange plate was the reason the prompt was
 	# invisible: the glow lifted the plate right up to the same value as the text.
 	# A dark slate plate with a thin amber rim keeps the accent and makes it read.
-	_lift_paint.albedo_color = Color(0.04, 0.05, 0.08, 0.90)
+	_lift_paint.albedo_texture = _plate_texture()
+	_lift_paint.albedo_color = Color(1, 1, 1, 1)
+	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_lift_paint.emission_enabled = false
 	_lift_paint.emission_energy_multiplier = 0.0
 	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1366,22 +1460,10 @@ func _build_lift() -> void:
 	quad.material_override = _lift_paint
 	holder.add_child(quad)
 
-	var rim: MeshInstance3D = MeshInstance3D.new()
-	var rim_mesh: QuadMesh = QuadMesh.new()
-	rim_mesh.size = Vector2(1.66, 0.56)
-	rim.mesh = rim_mesh
-	var rim_mat: StandardMaterial3D = StandardMaterial3D.new()
-	rim_mat.albedo_color = Color(0.98, 0.60, 0.20, 1.0)
-	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rim_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	rim.material_override = rim_mat
-	rim.position = Vector3(0, 0, -0.02)
-	holder.add_child(rim)
-
 	_lift_label = Label3D.new()
 	_lift_label.text = "HOLD"
-	_lift_label.font_size = 34
-	_lift_label.pixel_size = 0.0040
+	_lift_label.font_size = 36
+	_lift_label.pixel_size = 0.0042
 	_lift_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_lift_label.modulate = Color(1, 1, 1, 1)
 	_lift_label.outline_size = 16
@@ -1399,6 +1481,28 @@ func _build_lift() -> void:
 	body.add_child(cs)
 	holder.add_child(body)
 	_lift_body = body
+
+
+func _plate_texture() -> ImageTexture:
+	# Rounded plate drawn once, offline: a dark fill with an amber rim baked into the
+	# same texture. The previous version stacked a second, brighter quad behind the
+	# plate and the text ended up behind a solid orange rectangle.
+	var w: int = 192
+	var h: int = 64
+	var radius: float = 14.0
+	var img: Image = Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for y in h:
+		for x in w:
+			var dx: float = absf(float(x) - w * 0.5) - (w * 0.5 - radius)
+			var dy: float = absf(float(y) - h * 0.5) - (h * 0.5 - radius)
+			var dist: float = Vector2(maxf(dx, 0.0), maxf(dy, 0.0)).length() + minf(maxf(dx, dy), 0.0) - radius
+			if dist > 0.0:
+				continue
+			if dist > -3.0:
+				img.set_pixel(x, y, Color(0.98, 0.62, 0.22, 1.0))
+			else:
+				img.set_pixel(x, y, Color(0.03, 0.04, 0.07, 0.93))
+	return ImageTexture.create_from_image(img)
 
 
 func _attach_lift() -> void:

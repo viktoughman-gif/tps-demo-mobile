@@ -1258,6 +1258,27 @@ func _net_msg(payload: String, t: int = 0) -> void:
 			failed.emit("THIS ROOM IS FULL (4 PLAYERS)")
 
 
+signal roll_state(id: int, pos: Vector3, quat: Quaternion, vel: Vector3, kind: String)
+
+
+func send_roll(pos: Vector3, quat: Quaternion, vel: Vector3, kind: String) -> void:
+	# Roll Run is a physics toy: the object is simulated where it was released and its
+	# transform is broadcast, so the others watch the real roll instead of running a
+	# private copy of the race on their own machine.
+	if not joined_flag or role == "off":
+		return
+	rpc("_net_roll", local_id, pos, quat, vel, kind)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _net_roll(id: int, pos: Vector3, quat: Quaternion, vel: Vector3, kind: String) -> void:
+	if multiplayer.is_server() and multiplayer.get_peers().size() > 1:
+		rpc("_net_roll", id, pos, quat, vel, kind)
+	if id == local_id:
+		return
+	roll_state.emit(id, pos, quat, vel, kind)
+
+
 func _broadcast_peer_gone(id: int) -> void:
 	# Star again: guest A has no wire to guest B, so it only learns that B left if
 	# the host says so. Without this the departed guest stayed standing on every
