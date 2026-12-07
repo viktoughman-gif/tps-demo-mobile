@@ -5,6 +5,7 @@ func _ready() -> void:
 	add_child(scene)
 	for i in 90:
 		await get_tree().process_frame
+	print("CAM=", get_viewport().get_camera_3d(), " player=", scene.get("player"), " shelf=", scene.get("_shelf_root"), " arrows=", scene.get("_arrow_l"))
 	_save("gd_select.png")
 	scene.set("_armed", 4)
 	scene.call("_launch")

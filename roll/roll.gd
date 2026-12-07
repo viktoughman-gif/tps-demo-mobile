@@ -57,6 +57,8 @@ const ROUNDS: int = 5
 const AI_COUNT: int = 3
 
 const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", "container", "trolley"]
+# Every picking model is laid out at this height, whatever its authored size.
+const MODEL_SPAN: float = 1.05
 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
@@ -81,6 +83,8 @@ var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
+var _arrow_l: Panel = null
+var _arrow_r: Panel = null
 var _marker: Node3D = null
 var _drop_point: Vector3 = Vector3.ZERO
 var _track_physics: PhysicsMaterial = null
@@ -93,6 +97,8 @@ var _swipe: float = 0.0
 var _round_items: Array = []
 const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
+var _model_scale: Dictionary = {}
+var _holder_radius: Dictionary = {}
 var _hud_t: float = 0.0
 var _racers: Array = []
 var _ai_picks: Array = []
@@ -627,53 +633,46 @@ func _build_shelf() -> void:
 	_shelf_root.name = "Basket"
 	add_child(_shelf_root)
 
-	var x: float = -4.55
-	var card_tex: ImageTexture = _card_texture()
+	# Nothing but the models themselves. The plate behind each prop was a card in a
+	# carousel; without it the row reads as five objects floating in front of you.
 	for kind in ITEMS:
 		var id: String = str(kind)
 		var holder: Node3D = Node3D.new()
 		holder.name = id
-		holder.position = Vector3(x, TOP_Y + 1.55, -2.1)
+		holder.position = Vector3(0.0, TOP_Y + 2.65, -2.4)
 		_shelf_root.add_child(holder)
 
-		# Cards floating over the deck, not props standing on it. Five barrels in a row
-		# were a wall you had to walk around, and the thing you were choosing sat behind
-		# the lip where nobody could read it. Now it is a plate in the air with the prop
-		# floating over it, at eye height.
-		var card: MeshInstance3D = MeshInstance3D.new()
-		var quad: QuadMesh = QuadMesh.new()
-		quad.size = Vector2(1.52, 1.90)
-		card.mesh = quad
-		var card_mat: StandardMaterial3D = StandardMaterial3D.new()
-		card_mat.albedo_texture = card_tex
-		card_mat.albedo_color = Color(1, 1, 1, 1)
-		card_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		card_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		card_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		card.material_override = card_mat
-		holder.add_child(card)
-		holder.set_meta(&"card_mat", card_mat)
-
 		var visual: Node3D = _make_item_visual(id)
-		visual.scale = Vector3(0.50, 0.50, 0.50)
-		visual.position = Vector3(0.0, 0.34, 0.10)
-		holder.add_child(visual)
 		var vb: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
-		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.06, 0.18, 0.50)
+		# Every prop is scaled to the same footprint. Left at their authored sizes a
+		# container was twice the height of a sphere and the row read as broken, not as
+		# a line-up; the picking row is a menu, so they are all the same size.
+		var span: float = maxf(vb.size.x, maxf(vb.size.y, vb.size.z))
+		var sc: float = clampf(MODEL_SPAN / maxf(span, 0.01), 0.20, 1.6)
+		_model_scale[id] = sc
+		# Scale on a wrapper, not on the visual itself: the visual already carries its
+		# own normalising transform, and overwriting it doubled these back up to 2.7 m.
+		var wrap: Node3D = Node3D.new()
+		wrap.scale = Vector3(sc, sc, sc)
+		wrap.position = -vb.get_center() * sc
+		wrap.add_child(visual)
+		holder.add_child(wrap)
+		var radius: float = clampf(maxf(vb.size.x, vb.size.z) * 0.5 * sc + 0.06, 0.18, 0.95)
+		_ring_cache[id] = radius
+		_holder_radius[id] = span * 0.5 * sc
 
 		var name_tag: Label3D = Label3D.new()
 		name_tag.name = "Name"
 		name_tag.text = _item_label(id)
-		name_tag.font_size = 40
-		name_tag.pixel_size = 0.0036
+		name_tag.font_size = 34
+		name_tag.pixel_size = 0.0034
 		name_tag.modulate = Color(1, 1, 1, 1)
 		name_tag.outline_size = 18
 		name_tag.outline_modulate = Color(0.02, 0.03, 0.06, 1.0)
 		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		name_tag.no_depth_test = true
-		name_tag.position = Vector3(0, -0.62, 0.09)
+		name_tag.position = Vector3(0, -(span * 0.5 * sc + 0.40), 0.0)
 		holder.add_child(name_tag)
-		x += 1.3
 
 	_marker = MeshInstance3D.new()
 	_marker.name = "Armed"
@@ -715,18 +714,16 @@ func _apply_item_set() -> void:
 
 
 func _update_cards() -> void:
-	# A plain row, all five at full size, each one a launch button. Browsing a carousel
-	# to "choose a spot" was three gestures to do one thing; tapping the card you want
-	# now puts it on the ramp in the same frame.
+	# A fixed arc of models, and the armed one is simply enlarged and ringed. The row
+	# does not slide: the < > buttons move the ring, which is one gesture instead of a
+	# scroll with no stopping point.
 	if _shelf_root == null:
 		return
 	var picking: bool = _state == "select"
 	var n: int = maxi(1, _round_items.size())
-	var radius: float = 6.2
-	var spread: float = 0.21
-	# Above the robots' heads: at chest height the middle card sat behind the CPU that
-	# stands on the bank and could not be tapped.
-	var centre: Vector3 = Vector3(0.0, TOP_Y + 3.05, -4.8)
+	var radius: float = 5.0
+	var spread: float = 0.28
+	var centre: Vector3 = Vector3(0.0, TOP_Y + 2.40, -4.3)
 	for kind in ITEMS:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
 		if holder == null:
@@ -738,20 +735,23 @@ func _update_cards() -> void:
 		var d: float = float(slot) - float(n - 1) * 0.5
 		var ang: float = d * spread
 		holder.position = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
-		holder.scale = Vector3(0.82, 0.82, 0.82)
-		# The whole card turns to face the camera, plate, model and label together: a
-		# separately billboarded plate rotates on its own and hides the prop in front
-		# of it, which is what made models vanish.
+		var emph: float = 1.30 if slot == _armed else 1.0
+		holder.scale = Vector3(emph, emph, emph)
 		var cam: Camera3D = get_viewport().get_camera_3d()
 		if cam != null:
 			var to_cam: Vector3 = cam.global_position - holder.position
 			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
-		var mat: StandardMaterial3D = holder.get_meta(&"card_mat", null) as StandardMaterial3D
-		if mat != null:
-			mat.albedo_color = Color(1, 1, 1, 1)
+		var tag: Label3D = holder.get_node_or_null("Name") as Label3D
+		if tag != null:
+			tag.modulate = Color(1.0, 0.86, 0.42) if slot == _armed else Color(0.78, 0.84, 0.92)
 	if _marker != null:
-		_marker.visible = picking
-		_place_marker()
+		# The hoop lay in the horizontal plane, so from eye level it read as an orange
+		# bar skewered through the model. Emphasis on the model itself marks the pick.
+		_marker.visible = false
+	if _arrow_l != null:
+		_arrow_l.visible = picking
+	if _arrow_r != null:
+		_arrow_r.visible = picking
 
 
 func _rotate_items() -> void:
@@ -771,7 +771,7 @@ func _place_marker() -> void:
 	# Fit the hoop to the prop's own footprint: a fixed size either slices through
 	# a wide prop or floats way outside a thin one.
 	var radius: float = _ring_radius(kind)
-	var k: float = radius * 0.82 / 1.08
+	var k: float = radius * 1.30 / 1.08
 	_marker.scale = Vector3(k, k, k)
 	# Waist height of the prop, not the deck: a hoop around it, not a puddle under it.
 	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D if _shelf_root != null else null
@@ -867,6 +867,63 @@ func spawn_player() -> void:
 var _pip_on: bool = false
 
 
+func _make_arrow(text: String, dir: int, root: Control) -> Panel:
+	var panel: Panel = Panel.new()
+	panel.name = "ArrowL" if dir < 0 else "ArrowR"
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box: StyleBoxFlat = StyleBoxFlat.new()
+	box.bg_color = Color(0.05, 0.06, 0.10, 0.80)
+	box.border_color = Color(0.98, 0.62, 0.20)
+	box.set_border_width_all(3)
+	box.set_corner_radius_all(22)
+	panel.add_theme_stylebox_override("panel", box)
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	if dir < 0:
+		panel.anchor_left = 0.0
+		panel.anchor_right = 0.0
+		panel.offset_left = 26.0
+		panel.offset_right = 162.0
+	else:
+		panel.anchor_left = 1.0
+		panel.anchor_right = 1.0
+		panel.offset_left = -162.0
+		panel.offset_right = -26.0
+	panel.offset_top = -74.0
+	panel.offset_bottom = 74.0
+	var label: Label = Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", 62)
+	label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.52))
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.add_child(label)
+	root.add_child(panel)
+	return panel
+
+
+func _cycle_step(dir: int) -> void:
+	if _state != "select":
+		return
+	var n: int = maxi(1, _round_items.size())
+	_armed = (_armed + dir + n) % n
+	_update_cards()
+	_update_hud()
+
+
+func _arrow_hit(pos: Vector2) -> bool:
+	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
+		var panel: Panel = pair[0]
+		if panel == null or not panel.visible:
+			continue
+		if panel.get_global_rect().grow(16.0).has_point(pos):
+			_cycle_step(int(pair[1]))
+			return true
+	return false
+
+
 func _build_pip() -> void:
 	# A second camera in the corner: the race stays on the main view, the small view
 	# is what the object itself sees on the way down.
@@ -900,68 +957,6 @@ func _build_pip() -> void:
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(vp)
 	_pip_layer.add_child(box)
-
-
-var _chase: Camera3D = null
-var _main_cam: Camera3D = null
-var _chase_on: bool = false
-var _chase_pos: Vector3 = Vector3.ZERO
-var _chase_seeded: bool = false
-
-
-func _tick_chase(delta: float) -> void:
-	# The whole run happens 15-60 m away from where the player stands. Without a
-	# camera that travels, the race is a dot at the end of a corridor.
-	var rec: Dictionary = _pov_rec
-	if rec.is_empty():
-		_end_chase()
-		return
-	var body: RigidBody3D = rec.get("body", null) as RigidBody3D
-	if body == null or not is_instance_valid(body):
-		_end_chase()
-		return
-	if _chase == null:
-		_chase = Camera3D.new()
-		_chase.fov = 68.0
-		_chase.near = 0.08
-		_chase.far = 400.0
-		add_child(_chase)
-	if not _chase_on:
-		_main_cam = get_viewport().get_camera_3d()
-	var at: Vector3 = body.global_position
-	# Follow the surface, not a straight -7 m: on a 45-degree chute going 7 m back in z
-	# is 7 m *up*, which put the lens inside the hill looking at the underside of the
-	# deck. The boom is laid along the local slope instead.
-	var back: float = 5.4
-	var behind_y: float = _surface_y(at.z - back)
-	var slope_dir: Vector3 = (at - Vector3(at.x, behind_y, at.z - back))
-	if slope_dir.length() < 0.01:
-		slope_dir = Vector3(0.0, 0.0, 1.0)
-	slope_dir = slope_dir.normalized()
-	var eye: Vector3 = at - slope_dir * back + Vector3(0.0, 1.9, 0.0)
-	eye.x = clampf(eye.x, -2.8, 2.8)
-	eye.y = maxf(eye.y, _surface_y(eye.z) + 2.2)
-	if not _chase_seeded:
-		_chase_seeded = true
-		_chase_pos = eye
-	_chase_pos = _chase_pos.lerp(eye, 1.0 - exp(-9.0 * delta))
-	_chase.global_position = _chase_pos
-	_chase.look_at(at + Vector3(0.0, 0.15, 3.2), Vector3.UP)
-	_chase.make_current()
-	if input_sync != null:
-		input_sync.set(&"cam_yield", true)
-	_chase_on = true
-
-
-func _end_chase() -> void:
-	if not _chase_on:
-		return
-	_chase_on = false
-	_chase_seeded = false
-	if input_sync != null:
-		input_sync.set(&"cam_yield", false)
-	if _main_cam != null and is_instance_valid(_main_cam):
-		_main_cam.make_current()
 
 
 var _pov_pos: Vector3 = Vector3.ZERO
@@ -1059,6 +1054,12 @@ func _build_hud() -> void:
 	_armed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	root.add_child(_armed_label)
 
+	# Real, tappable arrows: two fat panels with a bar in the middle of the screen.
+	# The old ones were Buttons buried under the touch layer, so a press landed on
+	# nothing - the pointer test in _input now owns that job outright.
+	_arrow_l = _make_arrow("<", -1, root)
+	_arrow_r = _make_arrow(">", 1, root)
+
 	_hint_label = Label.new()
 	_hint_label.add_theme_font_size_override("font_size", 28)
 	_hint_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
@@ -1089,7 +1090,6 @@ func _build_hud() -> void:
 
 func _start_round() -> void:
 	_round += 1
-	_end_chase()
 	_state = "select"
 	_rotate_items()
 	_armed = 0
@@ -1149,10 +1149,15 @@ func _pick_item_at(pos: Vector2) -> void:
 		index += 1
 	if best < 0 or best_dist > 120.0:
 		return
+	# Tap the armed model to send it down; tapping a different one only moves the
+	# selection, so a stray finger never launches something by accident.
+	if best == _armed:
+		_update_hud()
+		_launch()
+		return
 	_armed = best
-	_place_marker()
+	_update_cards()
 	_update_hud()
-	_launch()
 
 
 func _launch() -> void:
@@ -1177,8 +1182,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if not down or _state != "select":
 		return
-	if not _ui_swallows(at):
-		_pick_item_at(at)
+	if _arrow_hit(at):
+		return
+	if _ui_swallows(at):
+		return
+	_pick_item_at(at)
 
 
 func _drop_all() -> void:
@@ -1567,7 +1575,6 @@ func _process(delta: float) -> void:
 		input_sync.aiming = false
 
 	if _state == "run":
-		_tick_chase(delta)
 		_track_rollers(delta)
 		# Rebuilding five labels sixty times a second is what made four rollers feel
 		# heavy on a phone; the numbers only need to move a few times a second.
@@ -1578,7 +1585,6 @@ func _process(delta: float) -> void:
 		if _all_settled():
 			_finish_round()
 	elif _state == "done":
-		_end_chase()
 		_end_delay -= delta
 		if _end_delay <= 0.0:
 			if _round >= ROUNDS:
