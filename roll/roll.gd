@@ -279,16 +279,20 @@ func _build_side_wall(side: float) -> void:
 		var c: Vector3 = Vector3(x, _surface_y(z0) + 1.9, z0)
 		var d: Vector3 = Vector3(x, _surface_y(z1) + 1.9, z1)
 		st.add_vertex(a)
-		st.add_vertex(c)
-		st.add_vertex(b)
 		st.add_vertex(b)
 		st.add_vertex(c)
+		st.add_vertex(b)
 		st.add_vertex(d)
+		st.add_vertex(c)
 	st.generate_normals()
 	var mesh: ArrayMesh = st.commit()
 	var visual: MeshInstance3D = MeshInstance3D.new()
 	visual.mesh = mesh
-	visual.material_override = _track_material(Color(0.62, 0.65, 0.72), 0.8)
+	var wall_mat: StandardMaterial3D = _track_material(Color(0.62, 0.65, 0.72), 0.8)
+	# One strip, two faces: even with the winding fixed, a grazing view must not be
+	# able to look straight through it into the sky.
+	wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	visual.material_override = wall_mat
 	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(visual)
 
@@ -299,9 +303,7 @@ func _build_side_wall(side: float) -> void:
 	var shape: CollisionShape3D = CollisionShape3D.new()
 	var concave: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
 	concave.backface_collision = true
-	var faces: PackedVector3Array = mesh.get_faces()
-	faces.reverse()
-	concave.set_faces(faces)
+	concave.set_faces(mesh.get_faces())
 	shape.shape = concave
 	body.add_child(shape)
 	add_child(body)
@@ -470,6 +472,21 @@ func _build_shelf() -> void:
 		# hoop that wide does not read as "this one".
 		var vb: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
 		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.07, 0.34, 0.95)
+		# A name over each prop: the picker read as anonymous shapes next to a
+		# background of the same tone, so what you were choosing was unreadable.
+		var name_tag: Label3D = Label3D.new()
+		name_tag.name = "Name"
+		name_tag.text = _item_label(id)
+		name_tag.font_size = 44
+		name_tag.pixel_size = 0.0042
+		name_tag.modulate = Color(1, 1, 1, 1)
+		name_tag.outline_size = 20
+		name_tag.outline_modulate = Color(0.02, 0.03, 0.06, 1.0)
+		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		name_tag.no_depth_test = true
+		name_tag.position = Vector3(0, 1.35, 0)
+		holder.add_child(name_tag)
+
 		# The props on the deck are solid: walking into them should bump, not pass
 		# straight through a picture of a barrel.
 		var body: StaticBody3D = StaticBody3D.new()
@@ -641,7 +658,12 @@ func _build_pip() -> void:
 	_pip_layer.add_child(box)
 
 
-func _update_pov() -> void:
+var _pov_pos: Vector3 = Vector3.ZERO
+var _pov_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
+var _pov_seeded: bool = false
+
+
+func _update_pov(delta: float) -> void:
 	if _pov_cam == null or _pov_rec.is_empty():
 		return
 	var body: RigidBody3D = _pov_rec.get("body", null) as RigidBody3D
@@ -652,12 +674,20 @@ func _update_pov() -> void:
 	# Camera sits just above the prop's centre and looks where it is going: rigging the
 	# lens to the rigid body itself would spin the picture a full turn per metre.
 	var eye: Vector3 = body.global_position + Vector3.UP * 0.42 - dir * 0.7
-	if _pov_cam.global_position.distance_to(eye) > 3.0:
-		_pov_cam.global_position = eye
-	else:
-		_pov_cam.global_position = _pov_cam.global_position.lerp(eye, 0.35)
-	var look: Vector3 = _pov_cam.global_position + dir * 6.0
-	_pov_cam.look_at(look, Vector3.UP)
+	if not _pov_seeded:
+		_pov_seeded = true
+		_pov_pos = eye
+		_pov_dir = dir
+	# A rigid body's centre twitches every time it crosses a facet, and a lens welded
+	# to it inherits the whole of that. Both the eye and the aim are low-passed,
+	# the aim more slowly than the eye, which is what keeps the picture readable.
+	_pov_pos = _pov_pos.lerp(eye, 1.0 - exp(-14.0 * delta))
+	_pov_dir = _pov_dir.lerp(dir, 1.0 - exp(-7.0 * delta))
+	if _pov_dir.length() < 0.01:
+		_pov_dir = dir
+	_pov_dir = _pov_dir.normalized()
+	_pov_cam.global_position = _pov_pos
+	_pov_cam.look_at(_pov_pos + _pov_dir * 6.0, Vector3.UP)
 
 
 func _build_hud() -> void:
@@ -749,6 +779,7 @@ func _start_round() -> void:
 	_end_delay = 0.0
 	_racers.clear()
 	_pov_rec = {}
+	_pov_seeded = false
 	if _banner != null:
 		_banner.text = ""
 	for child in _rollers_root.get_children():
@@ -965,6 +996,7 @@ func _drop_all() -> void:
 	# The picture-in-picture rides the *player's own* prop, never an opponent's:
 	# in a session that is this machine's racer and nothing else.
 	_pov_rec = lead
+	_pov_seeded = false
 	if not _pip_on:
 		_pip_on = true
 		_build_pip()
@@ -1206,7 +1238,7 @@ func _restart_match() -> void:
 
 
 func _process(delta: float) -> void:
-	_update_pov()
+	_update_pov(delta)
 	if input_sync != null:
 		input_sync.aiming = false
 
