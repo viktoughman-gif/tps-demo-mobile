@@ -316,12 +316,28 @@ func _build_arc_deck(r: float) -> void:
 	body.collision_layer = 1
 	body.collision_mask = 0
 	body.physics_material_override = _track_physics if _track_physics != null else PhysicsMaterial.new()
-	var shape: CollisionShape3D = CollisionShape3D.new()
-	var concave: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
-	concave.backface_collision = true
-	concave.set_faces(mesh.get_faces())
-	shape.shape = concave
-	body.add_child(shape)
+	# Solid wedges, not one two-sided surface. A concave triangle surface has no
+	# thickness: a prop arriving at 25 m/s crossed it between two frames and kept going
+	# through the floor. Twenty closed wedges are cheap and cannot be tunnelled.
+	var wedges: int = 20
+	var from_z: float = TABLE_BACK_Z
+	var to_z: float = r + 0.8
+	for i in wedges:
+		var za: float = from_z + (to_z - from_z) * float(i) / float(wedges)
+		var zb: float = from_z + (to_z - from_z) * float(i + 1) / float(wedges)
+		var ya: float = _surface_y(za)
+		var yb: float = _surface_y(zb)
+		var pts: PackedVector3Array = PackedVector3Array([
+			Vector3(-HALF_W, ya, za), Vector3(HALF_W, ya, za),
+			Vector3(-HALF_W, yb, zb), Vector3(HALF_W, yb, zb),
+			Vector3(-HALF_W, ya - 1.5, za), Vector3(HALF_W, ya - 1.5, za),
+			Vector3(-HALF_W, yb - 1.5, zb), Vector3(HALF_W, yb - 1.5, zb)
+		])
+		var shape: CollisionShape3D = CollisionShape3D.new()
+		var convex: ConvexPolygonShape3D = ConvexPolygonShape3D.new()
+		convex.set_points(pts)
+		shape.shape = convex
+		body.add_child(shape)
 	add_child(body)
 
 
@@ -654,46 +670,51 @@ func _build_shelf() -> void:
 	add_child(_shelf_root)
 
 	var x: float = -4.55
+	var card_tex: ImageTexture = _card_texture()
 	for kind in ITEMS:
 		var id: String = str(kind)
 		var holder: Node3D = Node3D.new()
 		holder.name = id
-		holder.position = Vector3(x, TOP_Y + 0.52, -1.6)
+		holder.position = Vector3(x, TOP_Y + 1.55, -2.1)
 		_shelf_root.add_child(holder)
+
+		# Cards floating over the deck, not props standing on it. Five barrels in a row
+		# were a wall you had to walk around, and the thing you were choosing sat behind
+		# the lip where nobody could read it. Now it is a plate in the air with the prop
+		# floating over it, at eye height.
+		var card: MeshInstance3D = MeshInstance3D.new()
+		var quad: QuadMesh = QuadMesh.new()
+		quad.size = Vector2(1.16, 1.44)
+		card.mesh = quad
+		var card_mat: StandardMaterial3D = StandardMaterial3D.new()
+		card_mat.albedo_texture = card_tex
+		card_mat.albedo_color = Color(1, 1, 1, 1)
+		card_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		card_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		card_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		card_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		card.material_override = card_mat
+		holder.add_child(card)
+
 		var visual: Node3D = _make_item_visual(id)
+		visual.scale = Vector3(0.40, 0.40, 0.40)
+		visual.position = Vector3(0.0, 0.26, 0.08)
 		holder.add_child(visual)
-		# Measure the actual visual, not the catalog bounds: a template mesh that
-		# gets scaled on the way in makes the catalog radius twice too big, and a
-		# hoop that wide does not read as "this one".
 		var vb: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
-		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.07, 0.34, 0.95)
-		# A name over each prop: the picker read as anonymous shapes next to a
-		# background of the same tone, so what you were choosing was unreadable.
+		_ring_cache[id] = clampf(maxf(vb.size.x, vb.size.z) * 0.5 + 0.06, 0.18, 0.50)
+
 		var name_tag: Label3D = Label3D.new()
 		name_tag.name = "Name"
 		name_tag.text = _item_label(id)
-		name_tag.font_size = 44
-		name_tag.pixel_size = 0.0042
+		name_tag.font_size = 40
+		name_tag.pixel_size = 0.0036
 		name_tag.modulate = Color(1, 1, 1, 1)
-		name_tag.outline_size = 20
+		name_tag.outline_size = 18
 		name_tag.outline_modulate = Color(0.02, 0.03, 0.06, 1.0)
 		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		name_tag.no_depth_test = true
-		name_tag.position = Vector3(0, 1.35, 0)
+		name_tag.position = Vector3(0, -0.44, 0.07)
 		holder.add_child(name_tag)
-
-		# The props on the deck are solid: walking into them should bump, not pass
-		# straight through a picture of a barrel.
-		var body: StaticBody3D = StaticBody3D.new()
-		body.name = "Solid"
-		body.collision_layer = 1
-		body.collision_mask = 0
-		for entry in _true_shapes(id):
-			var solid: CollisionShape3D = CollisionShape3D.new()
-			solid.shape = entry[1]
-			solid.transform = entry[0]
-			body.add_child(solid)
-		holder.add_child(body)
 		x += 1.3
 
 	_marker = MeshInstance3D.new()
@@ -761,8 +782,8 @@ func _place_marker() -> void:
 	_marker.scale = Vector3(k, k, k)
 	# Waist height of the prop, not the deck: a hoop around it, not a puddle under it.
 	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D if _shelf_root != null else null
-	var at: Vector3 = holder.position if holder != null else Vector3(0.0, TOP_Y + 0.52, -1.6)
-	_marker.position = Vector3(at.x, TOP_Y + 0.52, at.z)
+	var at: Vector3 = holder.position if holder != null else Vector3(0.0, TOP_Y + 1.55, -2.1)
+	_marker.position = at
 
 
 func _ring_radius(kind: String) -> float:
@@ -1201,7 +1222,7 @@ func _aim_point() -> Vector3:
 	# Where the object gets let go of: the spot on the hill the player is looking at,
 	# lifted a little so it falls before it starts rolling. Depth is clamped to the
 	# top of the slope; the lateral position is free, and that is the aim.
-	var focus: Vector3 = Vector3(player.global_position.x if player != null else 0.0, 0.0, 3.0)
+	var focus: Vector3 = Vector3(player.global_position.x if player != null else 0.0, 0.0, 4.2)
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam != null:
 		var origin: Vector3 = cam.global_position
@@ -1218,8 +1239,10 @@ func _aim_point() -> Vector3:
 		if not found:
 			focus = Vector3(origin.x + dir.x * 12.0, 0.0, origin.z + dir.z * 12.0)
 	focus.x = clampf(focus.x, -HALF_W + 1.0, HALF_W - 1.0)
-	# A quarter-pipe has no useful depth to aim into: everything is released at the lip.
-	focus.z = clampf(focus.z, 0.35, 2.4)
+	# Released a few metres down the hill instead of at the lip: at the lip the prop is
+	# already on a near-vertical face and vanishes behind the edge, so nobody could see
+	# where the run actually starts.
+	focus.z = clampf(focus.z, 2.8, 7.0)
 	return Vector3(focus.x, _surface_y(focus.z) + DROP_HEIGHT, focus.z)
 
 
@@ -1688,6 +1711,37 @@ func _build_lift() -> void:
 	body.add_child(cs)
 	holder.add_child(body)
 	_lift_body = body
+
+
+func _card_texture() -> ImageTexture:
+	# Rounded slate card with an amber rim, the same language as the launcher plate so
+	# the picker and the button look like one interface.
+	var w: int = 232
+	var h: int = 288
+	var img: Image = Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var r: float = 26.0
+	for y in h:
+		for x in w:
+			var dx: float = 0.0
+			if x < r:
+				dx = r - float(x)
+			elif x > w - 1 - int(r):
+				dx = float(x) - float(w - 1 - int(r))
+			var dy: float = 0.0
+			if y < r:
+				dy = r - float(y)
+			elif y > h - 1 - int(r):
+				dy = float(y) - float(h - 1 - int(r))
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d > r:
+				continue
+			var edge: float = r - d
+			if edge < 3.0:
+				img.set_pixel(x, y, Color(0.98, 0.62, 0.22, 0.95))
+			else:
+				img.set_pixel(x, y, Color(0.05, 0.07, 0.11, 0.90))
+	return ImageTexture.create_from_image(img)
 
 
 func _plate_texture() -> ImageTexture:
