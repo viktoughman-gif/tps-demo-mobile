@@ -1277,9 +1277,12 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.mass = float(tuning["mass"]) * 2.4
 	body.linear_damp = float(tuning["damping"])
 	body.angular_damp = 0.02
-	# Nothing but gravity: no kick at release, no gravity multiplier. What the prop
-	# weighs and how it is shaped is the whole engine of the run.
-	body.gravity_scale = 1.0
+	# Pure gravity, just a heavier planet. 9.8 m/s^2 is correct for Earth and wrong for
+	# a game: Roblox's default 196.2 studs/s^2 works out to roughly 40-55 m/s^2 once
+	# studs are converted, and every arcade racer runs 2-3x real gravity for the same
+	# reason - at 1.0 a 12.5 m hill takes two and a half seconds to fall and reads as
+	# slow motion. This is still only gravity, no extra impulse at release.
+	body.gravity_scale = 2.1
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
