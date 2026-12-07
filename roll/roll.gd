@@ -1467,6 +1467,7 @@ func _process(delta: float) -> void:
 	_update_pov(delta)
 	_tick_remote(delta)
 	_send_roll(delta)
+	_tick_lift()
 	if input_sync != null:
 		input_sync.aiming = false
 
@@ -1528,6 +1529,8 @@ func _build_lift() -> void:
 	_lift_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_lift_paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_lift_paint.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	# Read from any side, not just the one the plate happens to point at.
+	_lift_paint.cull_mode = BaseMaterial3D.CULL_DISABLED
 	quad.material_override = _lift_paint
 	holder.add_child(quad)
 
@@ -1574,6 +1577,23 @@ func _plate_texture() -> ImageTexture:
 			else:
 				img.set_pixel(x, y, Color(0.03, 0.04, 0.07, 0.93))
 	return ImageTexture.create_from_image(img)
+
+
+func _tick_lift() -> void:
+	# The words sit on their own Label3D stacked over a billboard quad, and both get
+	# turned towards the lens independently: from one side the text ended up on the far
+	# side of the plate and was hidden by it, so the sign was only readable looking back
+	# over your shoulder. Pinning the label 7 cm towards the camera always puts it in
+	# front of the plate, from every angle.
+	if _lift_holder == null or _lift_label == null or not _lift_holder.visible:
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var to_cam: Vector3 = cam.global_position - _lift_holder.global_position
+	if to_cam.length() < 0.01:
+		return
+	_lift_label.global_position = _lift_holder.global_position + to_cam.normalized() * 0.07
 
 
 func _attach_lift() -> void:
