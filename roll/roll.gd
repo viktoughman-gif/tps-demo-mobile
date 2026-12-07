@@ -71,6 +71,8 @@ var _round: int = 0
 var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
+var _round_items: Array = []
+const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
 var _hud_t: float = 0.0
 var _racers: Array = []
@@ -653,7 +655,40 @@ func _build_shelf() -> void:
 	marker_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_marker.material_override = marker_mat
 	_shelf_root.add_child(_marker)
+	_round_items = ITEMS.duplicate()
+	_apply_item_set()
 	_place_marker()
+
+
+func _apply_item_set() -> void:
+	# Only SET_SIZE props stand on the deck, re-spaced around the middle; the rest keep
+	# their holders but are switched off, collision included, so a hidden prop is not
+	# an invisible wall.
+	var n: int = _round_items.size()
+	var start: float = -0.5 * float(n - 1) * 1.3
+	for kind in ITEMS:
+		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
+		if holder == null:
+			continue
+		var slot: int = _round_items.find(str(kind))
+		holder.visible = slot >= 0
+		var solid: StaticBody3D = holder.get_node_or_null("Solid") as StaticBody3D
+		if solid != null:
+			solid.collision_layer = 1 if slot >= 0 else 0
+		if slot >= 0:
+			holder.position.x = start + float(slot) * 1.3
+	if _armed >= n:
+		_armed = 0
+
+
+func _rotate_items() -> void:
+	# A different set every round: the basket used to hold the same eight props from
+	# round one to round five, so every round was the same question with the same answer.
+	_round_items = []
+	var shift: int = maxi(0, _round - 1) * 3
+	for k in SET_SIZE:
+		_round_items.append(str(ITEMS[(shift + k) % ITEMS.size()]))
+	_apply_item_set()
 
 
 func _place_marker() -> void:
@@ -908,6 +943,7 @@ func _build_hud() -> void:
 func _start_round() -> void:
 	_round += 1
 	_state = "select"
+	_rotate_items()
 	_armed = 0
 	_lift_held = false
 	_end_delay = 0.0
@@ -933,7 +969,9 @@ func _start_round() -> void:
 
 
 func _armed_kind() -> String:
-	return str(ITEMS[_armed])
+	if _round_items.is_empty():
+		return str(ITEMS[0])
+	return str(_round_items[clampi(_armed, 0, _round_items.size() - 1)])
 
 
 func _ui_swallows(pos: Vector2) -> bool:
@@ -954,7 +992,7 @@ func _pick_item_at(pos: Vector2) -> void:
 	var best: int = -1
 	var best_dist: float = 1.0e9
 	var index: int = 0
-	for kind in ITEMS:
+	for kind in _round_items:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
 		if holder != null:
 			var screen: Vector2 = cam.unproject_position(holder.global_position)
@@ -1009,7 +1047,7 @@ func _input(event: InputEvent) -> void:
 func _cycle_item() -> void:
 	if _state != "select" and _state != "prepare":
 		return
-	_armed = (_armed + 1) % ITEMS.size()
+	_armed = (_armed + 1) % maxi(1, _round_items.size())
 	_attach_lift()
 	_place_marker()
 	if _state == "prepare":
@@ -1167,7 +1205,7 @@ func _ai_pick(taken: Array) -> String:
 	# A naive but not silly opponent: it leans towards round things (they roll), with
 	# enough noise that the field does not all grab the same object.
 	var pool: Array = []
-	for kind in ITEMS:
+	for kind in _round_items:
 		var id: String = str(kind)
 		if taken.has(id):
 			continue
@@ -1179,7 +1217,7 @@ func _ai_pick(taken: Array) -> String:
 		for w in weight:
 			pool.append(id)
 	if pool.is_empty():
-		return str(ITEMS[randi() % ITEMS.size()])
+		return _armed_kind()
 	return str(pool[randi() % pool.size()])
 
 
