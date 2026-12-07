@@ -263,7 +263,10 @@ func is_web() -> bool:
 func player_count() -> int:
 	if not joined_flag:
 		return 1
-	return multiplayer.get_peers().size() + 1
+	var n: int = multiplayer.get_peers().size() + 1
+	if role == "host" and transport == "webrtc":
+		n = maxi(n, _links.size() + 1)
+	return n
 
 
 # ---------------------------------------------------------------- host / join
@@ -966,7 +969,18 @@ func _tick_peer_watch() -> void:
 		if int(id) == local_id:
 			continue
 		var last: int = int(_peer_state_at[id])
-		if last <= 0 or now - last < 3000:
+		# Three seconds of silence is nothing for a phone: Safari throttles timers to
+		# 1 Hz when the screen dims or the tab loses focus, and the state packets stop
+		# long before the channel does. Dropping the peer on that alone is what turned
+		# "connected" into "offline" on the Apple-host side.
+		var conn_live: bool = false
+		for tag in _links.keys():
+			if int(_links[tag].get("id", 0)) == int(id):
+				var c = _links[tag].get("conn")
+				conn_live = c != null and int(c.get_connection_state()) == 2
+				break
+		var limit_ms: int = 12000 if conn_live else 3000
+		if last <= 0 or now - last < limit_ms:
 			continue
 		_peer_state_at.erase(id)
 		_peer_seen_at = 0
@@ -1707,7 +1721,7 @@ func _process_state(delta: float) -> void:
 	var on_floor: bool = true
 	if _local_player.has_method("is_on_floor"):
 		on_floor = _local_player.call("is_on_floor")
-	rpc("_net_state", local_id, _local_player.global_position, yaw, speed, on_floor, _local_player.velocity.y, _skin_id(), _local_aiming())
+	rpc("_net_state", local_id, _local_player.global_position, yaw, speed, on_floor, _local_player.velocity.y, _skin_id(), _local_aiming(), _local_aim_pitch())
 
 
 func _model_yaw(body: Node3D) -> float:
@@ -1741,18 +1755,20 @@ func signal_state() -> String:
 	return "RETRY"
 
 
-func _pose_aim(body: Node3D, aim: bool) -> void:
-	# The gun raise is an animation state, and a puppet never runs its own controller
-	# (no input, no authority), so the raise has to be sent as a flag and applied here.
+func _pose_aim(body: Node3D, id: int, aim: bool, pitch: float) -> void:
+	# A puppet never runs its own controller, so the raise is replayed from the state
+	# packet: same pitch value the shooter's own tree is using, same state machine
+	# branch, so both screens show one pose instead of two different guesses.
 	var tree: AnimationTree = body.get_node_or_null("AnimationTree") as AnimationTree
 	if tree == null:
 		return
-	if bool(_puppet_aim.get(body.get_instance_id(), false)) == aim:
+	var val: float = clampf(pitch, -1.0, 1.0) if aim else 0.0
+	var stamp: String = ("a%.2f" % val) if aim else "idle"
+	if str(_puppet_aim.get(id, "")) == stamp:
 		return
-	_puppet_aim[body.get_instance_id()] = aim
-	tree.set("parameters/aim/add_amount", 1.0 if aim else 0.0)
-	if aim:
-		tree.set("parameters/state/transition_request", "strafe")
+	_puppet_aim[id] = stamp
+	tree.set("parameters/aim/add_amount", val)
+	tree.set("parameters/state/transition_request", "strafe" if aim else "walk")
 
 
 func send_damage(target: int, amount: int, by: int) -> void:
@@ -1854,6 +1870,20 @@ func _paint_bar(id: int) -> void:
 			mat.albedo_color = Color(1.0, 0.3, 0.25, 0.9)
 
 
+func _local_aim_pitch() -> float:
+	# The stock tree does not blend an "aim on/off" pose: `aim/add_amount` is the
+	# camera's pitch, -1 pointing up and +1 pointing down. Sending a bare 1 put the
+	# arm at full droop, which is why the raise looked like it landed somewhere else.
+	if _local_player == null or not is_instance_valid(_local_player):
+		return 0.0
+	var ctl: Node = _local_player.get_node_or_null("InputSynchronizer")
+	if ctl == null or not bool(ctl.get("aiming")):
+		return 0.0
+	if ctl.has_method("get_aim_rotation"):
+		return float(ctl.call("get_aim_rotation"))
+	return 0.0
+
+
 func _local_aiming() -> bool:
 	if _local_player == null or not is_instance_valid(_local_player):
 		return false
@@ -1890,34 +1920,50 @@ func _tick_puppets(delta: float) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String, aim: bool = false) -> void:
+func _net_state(id: int, pos: Vector3, yaw: float, speed: float, on_floor: bool, vy: float, skin: String, aim: bool = false, pitch: float = 0.0) -> void:
 	_peer_seen_at = Time.get_ticks_msec()
 	_peer_state_at[id] = _peer_seen_at
 	# Star, not mesh: every guest is only wired to the host. Without this hop the
 	# host saw three bodies while guest A and guest B never saw each other at all.
 	if id != local_id and multiplayer.is_server() and multiplayer.get_peers().size() > 1:
-		rpc("_net_state", id, pos, yaw, speed, on_floor, vy, skin, aim)
+		rpc("_net_state", id, pos, yaw, speed, on_floor, vy, skin, aim, pitch)
 	if id == local_id:
 		return
 	var body: Node3D = _ensure_puppet(id)
 	if body == null:
 		return
 	_puppet_state[id] = {"pos": pos, "yaw": yaw, "speed": speed, "floor": on_floor, "vy": vy, "skin": skin, "aim": aim}
-	# The puppet's own controller never runs (it is not the owner), so the raised
-	# gun arm never appeared on the other screen. Drive the pose from the state.
-	if bool(_puppet_aim.get(id, false)) != aim:
-		_puppet_aim[id] = aim
-		var tree: AnimationTree = body.get_node_or_null("AnimationTree") as AnimationTree
-		if tree != null:
-			tree.set("parameters/aim/add_amount", 1.0 if aim else 0.0)
-			tree.set("parameters/state/transition_request", "strafe" if aim else "walk")
 	if body.global_position.distance_to(pos) > 4.0:
 		body.global_position = pos
 	if _puppet_skin.get(id, "") != skin:
 		_puppet_skin[id] = skin
 		Skins.apply(body, skin, false)
-	_pose_aim(body, aim)
+		if skin.begins_with("pet_") and not Skins.has_skin(skin):
+			# The animals live in the store pack, not in this build. Without asking
+			# for it, a host that never opened the picker drew everyone as the
+			# default robot while the guest walked around as a dog.
+			_ensure_skin_pack()
+	_pose_aim(body, id, aim, pitch)
 	_attach_bar(body, id)
+
+
+var _skin_pack_asked: bool = false
+
+
+func _ensure_skin_pack() -> void:
+	if _skin_pack_asked:
+		return
+	_skin_pack_asked = true
+	if StorePack.has_pack():
+		return
+	status.emit("FETCHING SKIN PACK")
+	StorePack.ensure(func() -> void:
+		for pid in _puppet_skin.keys():
+			var b: Node3D = _find_body(int(pid))
+			if b != null:
+				Skins.apply(b, str(_puppet_skin[pid]), false)
+		status.emit("SKIN PACK READY")
+	)
 
 
 func _ensure_puppet(id: int) -> Node3D:

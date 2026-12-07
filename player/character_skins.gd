@@ -136,6 +136,11 @@ static func _save_pref(id: String) -> void:
 	cfg.save(SKIN_FILE)
 
 
+static func has_skin(id: String) -> bool:
+	# Whether this device can actually draw that body right now.
+	return id == SKIN_ROBOT or STYLES.has(id) or _pet_path(id) != ""
+
+
 static func _pet_path(id: String) -> String:
 	if not id.begins_with("pet_"):
 		return ""
