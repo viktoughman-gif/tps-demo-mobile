@@ -180,6 +180,9 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
 	# thing that decides distance, not the lack of friction.
 	_track_physics.friction = 0.48
+	# Dead surfaces were the other half of "why doesn't it bounce": the deck had bounce
+	# 0, so every landing was a flat slap no matter what the prop's own elasticity was.
+	_track_physics.bounce = 0.22
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -497,7 +500,10 @@ func _make_item_visual(kind: String) -> Node3D:
 	var bounds: Dictionary = PropCatalog.bounds(kind)
 	var center: Vector3 = bounds["center"]
 	var radius: float = float(bounds["radius"])
-	var k: float = 0.55 / radius if radius > 0.001 else 1.0
+	# Every prop normalised to the same 0.95 m radius. At 0.55 they were knee-high next
+	# to a 12.5 m hill: a marble rolling down a mountain reads as weightless however
+	# correct the maths is, and four of them never touched each other on a 10.8 m deck.
+	var k: float = 0.95 / radius if radius > 0.001 else 1.0
 	var holder: Node3D = Node3D.new()
 	holder.scale = Vector3(k, k, k)
 	if node != null:
@@ -580,7 +586,7 @@ func _true_shapes(kind: String) -> Array:
 		# dies 13 m down. Radius is the authored one, in metres of the normalised
 		# model - measuring it back out of the scaled visual gave a marble.
 		var sp: SphereShape3D = SphereShape3D.new()
-		sp.radius = 0.48
+		sp.radius = 0.95
 		return [[Transform3D(), sp]]
 	var visual: Node3D = _make_item_visual(kind)
 	var out: Array = []
@@ -1220,7 +1226,7 @@ func _drop_all() -> void:
 	# extra bot: the field stays four wide.
 	for i in AI_COUNT - _remote_count():
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
-		var lane: float = -3.6 + 2.4 * float(i)
+		var lane: float = -3.0 + 2.0 * float(i)
 		var at: Vector3 = Vector3(lane, _surface_y(0.35) + DROP_HEIGHT, 0.35)
 		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, at)
 		_racers.append(rec)
@@ -1267,21 +1273,20 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	var tuning: Dictionary = TUNING.get(id, TUNING["sphere"])
 	var body: RigidBody3D = RigidBody3D.new()
 	body.name = "%s_%s" % [racer_name.replace(" ", ""), id]
-	body.mass = float(tuning["mass"])
+	# Mass follows the size: a prop twice as wide should hit twice as hard.
+	body.mass = float(tuning["mass"]) * 2.4
 	body.linear_damp = float(tuning["damping"])
 	body.angular_damp = 0.02
-	# Props are 1-3 kg toys on a 6.5 m ramp; without extra gravity they read as
-	# floaty. This only touches the racers, never the player's jump.
-	body.gravity_scale = 1.4
+	# Nothing but gravity: no kick at release, no gravity multiplier. What the prop
+	# weighs and how it is shaped is the whole engine of the run.
+	body.gravity_scale = 1.0
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
 	# Released tumbling and off-axis. Dropped perfectly upright, every prop lands flat,
 	# sticks, and stops in the same place - a crate never shows its edges, a barrel
 	# never shows its side, so all five "feel" identical no matter what shape they are.
-	body.rotation_degrees = Vector3(randf_range(-28.0, 28.0), randf_range(-180.0, 180.0), randf_range(-28.0, 28.0))
-	body.angular_velocity = Vector3(randf_range(-3.0, 3.0), randf_range(-5.0, 5.0), randf_range(-3.0, 3.0))
-	body.linear_velocity = Vector3(randf_range(-0.5, 0.5), 0.0, randf_range(-0.3, 0.3))
+	body.rotation_degrees = Vector3(randf_range(-22.0, 22.0), randf_range(-180.0, 180.0), randf_range(-22.0, 22.0))
 
 	var visual: Node3D = _make_item_visual(id)
 	body.add_child(visual)
