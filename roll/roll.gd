@@ -58,6 +58,7 @@ var _rollers_root: Node3D = null
 var _pov_cam: Camera3D = null
 var _pip_layer: CanvasLayer = null
 var _pov_rec: Dictionary = {}
+var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
@@ -903,8 +904,17 @@ func _update_pov(delta: float) -> void:
 	if _pov_dir.length() < 0.01:
 		_pov_dir = dir
 	_pov_dir = _pov_dir.normalized()
-	_pov_cam.global_position = _pov_pos
-	_pov_cam.look_at(_pov_pos + _pov_dir * 6.0, Vector3.UP)
+	# Impact shake on the picture the player is watching the prop through. Decays in
+	# about a fifth of a second so a fast bounce does not leave the lens wobbling.
+	var shake: Vector3 = Vector3.ZERO
+	if _shake > 0.0005:
+		shake = Vector3(
+			randf_range(-_shake, _shake),
+			randf_range(-_shake, _shake),
+			randf_range(-_shake, _shake))
+		_shake *= exp(-11.0 * delta)
+	_pov_cam.global_position = _pov_pos + shake
+	_pov_cam.look_at(_pov_pos + shake + _pov_dir * 6.0, Vector3.UP)
 
 
 func _build_hud() -> void:
@@ -1362,10 +1372,25 @@ func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
 	if now - _haptic_at < 110:
 		return
 	_haptic_at = now
-	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
+	if not (OS.has_feature("web") or OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
 		return
 	var ms: int = clampi(int(remap(speed, 3.2, 24.0, 10.0, 60.0)), 10, 60)
 	var amp: float = clampf(remap(speed, 3.2, 24.0, 0.35, 1.0), 0.3, 1.0)
+	# A picture-shake as well: the web build cannot vibrate on an iPhone at all, and a
+	# silent hit on a 5x-gravity slam felt like nothing had happened.
+	_shake = maxf(_shake, clampf(remap(speed, 3.2, 30.0, 0.02, 0.09), 0.02, 0.09))
+	_haptic(ms, amp)
+
+
+func _haptic(ms: int, amp: float) -> void:
+	# Input.vibrate_handheld is a no-op in the web export, so the browser goes straight
+	# to navigator.vibrate. Two facts of life about it: it takes milliseconds only
+	# (amplitude is ignored) and it needs the page to have been touched at least once;
+	# iOS Safari does not implement the Vibration API at all, so an iPhone can never
+	# buzz no matter what a site does.
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("(function(){try{if(navigator.vibrate){navigator.vibrate(%d);}}catch(e){}})()" % ms)
+		return
 	Input.vibrate_handheld(ms, amp)
 
 
