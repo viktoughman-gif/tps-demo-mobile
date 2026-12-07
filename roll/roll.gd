@@ -23,12 +23,12 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
-const TOP_Y: float = 9.2
+const TOP_Y: float = 12.5
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
 const SLOPE_END_Z: float = 9.2
-const SLOPE_DROP: float = 9.2
+const SLOPE_DROP: float = 12.5
 const RUN_END_Z: float = 62.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
@@ -42,14 +42,14 @@ const ITEMS: Array = ["sphere", "torus", "barrel", "gastank", "cargo", "crate", 
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.55, "bounce": 0.34, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.28, "bounce": 0.30, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.30, "bounce": 0.26, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.28, "bounce": 0.30, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.26, "bounce": 0.20, "damping": 0.08},
-	"crate": {"mass": 1.6, "friction": 0.26, "bounce": 0.22, "damping": 0.05},
-	"container": {"mass": 3.0, "friction": 0.22, "bounce": 0.16, "damping": 0.06},
-	"trolley": {"mass": 2.4, "friction": 0.24, "bounce": 0.20, "damping": 0.09}
+	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.34, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.30, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.26, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.30, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.20, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.22, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.16, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.20, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -179,7 +179,7 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 		# A 0.08 deck is ice: a sphere slid down the ramp without ever turning, which
 	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
 	# thing that decides distance, not the lack of friction.
-	_track_physics.friction = 0.60
+	_track_physics.friction = 0.48
 	_track_physics.bounce = 0.0
 	body.physics_material_override = _track_physics
 	body.position = at
@@ -212,7 +212,9 @@ func _surface_y(z: float) -> float:
 	if z >= r:
 		return 0.0
 	var t: float = 1.0 - z / r
-	return TOP_Y - r * sqrt(maxf(0.0, 1.0 - t * t))
+	# Dropping SLOPE_DROP over SLOPE_END_Z of horizontal means an ellipse, not a
+	# circle: steep where it matters (the lip) and still curving out at the bottom.
+	return TOP_Y - SLOPE_DROP * sqrt(maxf(0.0, 1.0 - t * t))
 
 
 func _build_track() -> void:
@@ -739,7 +741,9 @@ func _place_marker() -> void:
 	var k: float = radius / 1.08
 	_marker.scale = Vector3(k, k, k)
 	# Waist height of the prop, not the deck: a hoop around it, not a puddle under it.
-	_marker.position = Vector3(-4.55 + 1.3 * float(_armed), TOP_Y + 0.52, -1.6)
+	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D if _shelf_root != null else null
+	var at: Vector3 = holder.position if holder != null else Vector3(0.0, TOP_Y + 0.52, -1.6)
+	_marker.position = Vector3(at.x, TOP_Y + 0.52, at.z)
 
 
 func _ring_radius(kind: String) -> float:
@@ -1272,7 +1276,12 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.collision_layer = 1
 	body.collision_mask = 1
 	body.position = at
-	body.rotation_degrees = Vector3(0, randf_range(-10.0, 10.0), 0)
+	# Released tumbling and off-axis. Dropped perfectly upright, every prop lands flat,
+	# sticks, and stops in the same place - a crate never shows its edges, a barrel
+	# never shows its side, so all five "feel" identical no matter what shape they are.
+	body.rotation_degrees = Vector3(randf_range(-28.0, 28.0), randf_range(-180.0, 180.0), randf_range(-28.0, 28.0))
+	body.angular_velocity = Vector3(randf_range(-3.0, 3.0), randf_range(-5.0, 5.0), randf_range(-3.0, 3.0))
+	body.linear_velocity = Vector3(randf_range(-0.5, 0.5), 0.0, randf_range(-0.3, 0.3))
 
 	var visual: Node3D = _make_item_visual(id)
 	body.add_child(visual)
