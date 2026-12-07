@@ -82,6 +82,10 @@ var _round: int = 0
 var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
+var _carousel: float = 0.0
+var _swipe: float = 0.0
+var _arrow_l: Button = null
+var _arrow_r: Button = null
 var _round_items: Array = []
 const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
@@ -695,6 +699,7 @@ func _build_shelf() -> void:
 		card_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		card.material_override = card_mat
 		holder.add_child(card)
+		holder.set_meta(&"card_mat", card_mat)
 
 		var visual: Node3D = _make_item_visual(id)
 		visual.scale = Vector3(0.40, 0.40, 0.40)
@@ -745,20 +750,40 @@ func _apply_item_set() -> void:
 	# their holders but are switched off, collision included, so a hidden prop is not
 	# an invisible wall.
 	var n: int = _round_items.size()
-	var start: float = -0.5 * float(n - 1) * 1.3
 	for kind in ITEMS:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
 		if holder == null:
 			continue
 		var slot: int = _round_items.find(str(kind))
 		holder.visible = slot >= 0
-		var solid: StaticBody3D = holder.get_node_or_null("Solid") as StaticBody3D
-		if solid != null:
-			solid.collision_layer = 1 if slot >= 0 else 0
-		if slot >= 0:
-			holder.position.x = start + float(slot) * 1.3
 	if _armed >= n:
 		_armed = 0
+	_update_cards()
+
+
+func _update_cards() -> void:
+	# A gallery strip, not five panels nailed in the air: the current card sits in the
+	# middle and its neighbours peek in from either side. Moving between cards is a
+	# slide, so browsing reads as scrolling a shelf instead of teleporting.
+	if _shelf_root == null:
+		return
+	var step: float = 1.95
+	for kind in ITEMS:
+		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
+		if holder == null or not holder.visible:
+			continue
+		var slot: int = _round_items.find(str(kind))
+		var d: float = float(slot) - _carousel
+		holder.position = Vector3(d * step, TOP_Y + 1.55, -2.1)
+		var far: float = minf(absf(d), 1.0)
+		var sc: float = 1.0 - 0.26 * far
+		holder.scale = Vector3(sc, sc, sc)
+		holder.visible = absf(d) <= 1.45
+		var mat: StandardMaterial3D = holder.get_meta(&"card_mat", null) as StandardMaterial3D
+		if mat != null:
+			mat.albedo_color = Color(1, 1, 1, 1.0 - 0.45 * far)
+			if absf(d) > 1.0:
+				mat.albedo_color = Color(0.82, 0.86, 0.95, 1.0 - 0.5 * far)
 
 
 func _rotate_items() -> void:
@@ -872,6 +897,33 @@ func spawn_player() -> void:
 # --- hud -----------------------------------------------------------------
 
 var _pip_on: bool = false
+
+
+func _make_arrow(text: String, dir: int, root: Control) -> Button:
+	var button: Button = Button.new()
+	button.text = text
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	button.offset_left = -150.0 + (300.0 if dir > 0 else 0.0)
+	button.offset_right = button.offset_left + 84.0
+	button.offset_top = -300.0
+	button.offset_bottom = -216.0
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.07, 0.11, 0.9)
+	style.border_color = Color(0.98, 0.62, 0.22, 0.95)
+	style.set_border_width_all(3)
+	style.set_corner_radius_all(26)
+	button.add_theme_stylebox_override("normal", style)
+	var style_hover: StyleBoxFlat = style.duplicate()
+	style_hover.bg_color = Color(0.12, 0.16, 0.24, 0.95)
+	button.add_theme_stylebox_override("hover", style_hover)
+	button.add_theme_stylebox_override("pressed", style_hover)
+	button.add_theme_font_size_override("font_size", 44)
+	button.add_theme_color_override("font_color", Color(1, 1, 1))
+	button.pressed.connect(_cycle_step.bind(dir))
+	root.add_child(button)
+	return button
 
 
 func _build_pip() -> void:
@@ -1028,6 +1080,10 @@ func _build_hud() -> void:
 	_banner.text = ""
 	root.add_child(_banner)
 
+	# Two arrows on top of the card strip: swipe or tap, whichever the player prefers.
+	_arrow_l = _make_arrow("◀", -1, root)
+	_arrow_r = _make_arrow("▶", 1, root)
+
 
 # --- round flow ----------------------------------------------------------
 
@@ -1036,6 +1092,8 @@ func _start_round() -> void:
 	_state = "select"
 	_rotate_items()
 	_armed = 0
+	_carousel = 0.0
+	_swipe = 0.0
 	_lift_held = false
 	_end_delay = 0.0
 	_racers.clear()
@@ -1115,13 +1173,22 @@ func _input(event: InputEvent) -> void:
 		at = event.position
 		tapped = event.pressed
 		released = not event.pressed
+	# Horizontal swipe moves the card strip by one. Only while choosing, and only
+	# with the finger down anywhere but the launcher plate, so it cannot fight the
+	# aim-drag that happens after a card has been lifted.
 	if not tapped and not released:
+		if event is InputEventScreenDrag or (event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+			if (_state == "select" or _state == "prepare") and not _lift_held:
+				_swipe += event.relative.x
 		return
 	if released:
 		# Letting go anywhere ends the lift; the pointer often slides off the button
 		# while aiming.
 		if _lift_held:
 			_set_lift(false)
+		if (_state == "select" or _state == "prepare") and absf(_swipe) > 55.0:
+			_cycle_step(-1 if _swipe > 0.0 else 1)
+		_swipe = 0.0
 		if _state != "select" and _state != "prepare":
 			return
 		return
@@ -1133,6 +1200,19 @@ func _input(event: InputEvent) -> void:
 		return
 	if not _ui_swallows(at):
 		_pick_item_at(at)
+
+
+func _cycle_step(dir: int) -> void:
+	if _state != "select" and _state != "prepare":
+		return
+	var n: int = maxi(1, _round_items.size())
+	_armed = (_armed + dir + n) % n
+	_attach_lift()
+	_place_marker()
+	if _state == "prepare":
+		_ghost_kind = ""
+		_update_ghost()
+	_update_hud()
 
 
 func _cycle_item() -> void:
@@ -1624,6 +1704,16 @@ func _process(delta: float) -> void:
 	_send_roll(delta)
 	_tick_lift()
 	_keep_on_map()
+	_carousel = lerpf(_carousel, float(_armed), 1.0 - exp(-9.0 * delta))
+	_update_cards()
+	if _state == "select" or _state == "prepare":
+		# The hoop has to ride the card while it slides, or it hangs over empty air.
+		_place_marker()
+	var picking: bool = _state == "select" or _state == "prepare"
+	if _arrow_l != null:
+		_arrow_l.visible = picking
+	if _arrow_r != null:
+		_arrow_r.visible = picking
 	if input_sync != null:
 		input_sync.aiming = false
 
