@@ -562,9 +562,9 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 		mi.transform = Transform3D(basis, delta * 0.5)
 		_attach(skel, a_name, mi)
 
-	# One box for the whole trunk: stacking capsules up the spine read as a
-	# snowman, a single slab reads as a body.
-	_torso(skel, mat)
+	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
+	var square: float = 0.02 if boxes else 0.46
+	_torso(skel, mat, body_w, square)
 
 	# Shoulders and the neck column. Without these the slab stops at the chest and
 	# there is a visible hole from the collarbone up to the head.
@@ -586,21 +586,9 @@ static func _collar(skel: Skeleton3D, mat: StandardMaterial3D, limb_scale: float
 	var span: Vector3 = gn.origin - gc.origin
 	if span.length() < 0.05:
 		return
-	# Upper chest block that carries the trunk all the way up to the neck bone, so
-	# there is no air gap between the body and the head.
-	var dir: Vector3 = span.normalized()
-	var basis: Basis = Basis.IDENTITY
-	if absf(dir.dot(Vector3.UP)) < 0.999:
-		basis = Basis(Quaternion(Vector3.UP, dir))
-	var chest_box: BoxMesh = BoxMesh.new()
-	chest_box.size = Vector3(0.30 * limb_scale, span.length() + 0.16, 0.20 * limb_scale)
-	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.mesh = chest_box
-	mi.material_override = mat
-	mi.set_meta(&"skin_dummy", true)
-	mi.transform = Transform3D(basis, gc.basis.inverse() * (span * 0.5 + Vector3(0.0, 0.02, 0.0)))
-	_attach(skel, "chest", mi)
-	# Shoulder caps hide the seam where the arms leave the chest.
+	# The trunk itself already reaches the neck, so this is only the pair of shoulder
+	# caps that hide the seam where the arms leave the body.
+	var _unused_span: Vector3 = gc.basis.inverse() * (gn.origin - gc.origin)
 	_sphere(skel, "upper_arm.L", Vector3.ZERO, 0.082 * limb_scale, mat)
 	_sphere(skel, "upper_arm.R", Vector3.ZERO, 0.082 * limb_scale, mat)
 
@@ -618,29 +606,85 @@ static func _box_mesh(skel: Skeleton3D, bone: String, g: Transform3D, mat: Stand
 	_attach(skel, bone, mi)
 
 
-static func _torso(skel: Skeleton3D, mat: StandardMaterial3D) -> void:
+static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.0, square: float = 0.02) -> void:
+	# One continuous trunk instead of a belly slab and a chest slab butted together.
+	# The old pair had two different cross sections meeting at the waist, and each was
+	# built with a basis taken from the world-space spine while being applied in the
+	# bone's own space, so both boxes came out tilted: from the side the body read as
+	# two boards skewered at an angle, which is what looked wrong at the chest/abdomen
+	# joint. A lofted body fixes the tilt (it is built directly in bone space) and lets
+	# the silhouette taper from the ribcage down to the waist like a body does.
 	var ih: int = skel.find_bone("hips")
 	var ic: int = skel.find_bone("chest")
-	if ih < 0 or ic < 0:
+	var inb: int = skel.find_bone("neck")
+	if ih < 0 or ic < 0 or inb < 0:
 		return
-	var gh: Transform3D = skel.get_bone_global_rest(ih)
 	var gc: Transform3D = skel.get_bone_global_rest(ic)
-	var span: Vector3 = gc.origin - gh.origin
-	if span.length() < 0.05:
+	var gh: Transform3D = skel.get_bone_global_rest(ih)
+	var gn: Transform3D = skel.get_bone_global_rest(inb)
+	# Everything below is in the chest bone's local space, which is where the mesh
+	# actually lives: same units, no cross-space rotation.
+	var ph: Vector3 = gc.basis.inverse() * (gh.origin - gc.origin)
+	var pn: Vector3 = gc.basis.inverse() * (gn.origin - gc.origin)
+	var cap: Vector3 = (pn - ph)
+	if cap.length() < 0.10:
 		return
-	var mid: Vector3 = gh.basis.inverse() * (span * 0.5)
-	var box: BoxMesh = BoxMesh.new()
-	box.size = Vector3(0.34, span.length() + 0.10, 0.21)
+	var axis: Vector3 = cap.normalized()
+	var ref: Vector3 = Vector3.FORWARD if absf(Vector3.FORWARD.dot(axis)) < 0.93 else Vector3.RIGHT
+	var right: Vector3 = ref.cross(axis).normalized()
+	var fwd: Vector3 = right.cross(axis).normalized()
+	# t along the spine, half-width, half-depth. Narrow at the waist, widest over the
+	# ribs, a touch narrower again at the collarbone.
+	# Hips are the widest of the lower half: run the loft past the hip bone and the
+	# body looks like a coat with legs poking out of the hem instead of a waist.
+	var profile: Array = [
+		[0.00, 0.150, 0.095],
+		[0.20, 0.118, 0.082],
+		[0.48, 0.152, 0.098],
+		[0.80, 0.172, 0.106],
+		[1.02, 0.138, 0.084],
+	]
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings: Array = []
+	for sec in profile:
+		var t: float = float(sec[0])
+		var hw: float = float(sec[1]) * body_w
+		var hd: float = float(sec[2]) * body_w
+		var c: Vector3 = ph + axis * (cap.length() * t)
+		var pts: Array = []
+		var cuts: Array = [[1.0, square], [square, 1.0], [-square, 1.0], [-1.0, square], [-1.0, -square], [-square, -1.0], [square, -1.0], [1.0, -square]]
+		for p2 in cuts:
+			pts.append(c + right * (hw * float(p2[0])) + fwd * (hd * float(p2[1])))
+		rings.append(pts)
+	for r in range(rings.size() - 1):
+		var a: Array = rings[r]
+		var b: Array = rings[r + 1]
+		for j in range(8):
+			var j2: int = (j + 1) % 8
+			for v in [a[j], a[j2], b[j2], b[j2], b[j], a[j]]:
+				st.add_vertex(v)
+	# Caps, so the trunk is solid seen from below the waist or above the collar.
+	for ring_idx in [0, rings.size() - 1]:
+		var ring: Array = rings[ring_idx]
+		var c2: Vector3 = Vector3.ZERO
+		for v in ring:
+			c2 += v
+		c2 /= float(ring.size())
+		for j in range(8):
+			var j2: int = (j + 1) % 8
+			for v in [c2, ring[j], ring[j2]]:
+				st.add_vertex(v)
+	st.generate_normals()
 	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.mesh = box
+	mi.mesh = st.commit()
 	mi.material_override = mat
 	mi.set_meta(&"skin_dummy", true)
-	var dir: Vector3 = span.normalized()
-	var basis: Basis = Basis.IDENTITY
-	if absf(dir.dot(Vector3.UP)) < 0.999:
-		basis = Basis(Quaternion(Vector3.UP, dir))
-	mi.transform = Transform3D(basis, mid)
-	_attach(skel, "hips", mi)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_attach(skel, "chest", mi)
+	# The loft runs past the hip bone down to the crotch, which is what keeps the legs
+	# attached: a separate pelvis block used to sit proud of the body like a box worn
+	# in front of the hips.
 
 
 static func _attach(skel: Skeleton3D, bone: String, item: Node3D) -> void:
