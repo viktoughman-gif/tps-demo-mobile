@@ -1226,12 +1226,20 @@ func _tick_world_arrows(delta: float) -> void:
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
 		spr.scale = Vector2.ONE * (px / 128.0)
 		spr.position = cam.unproject_position(pos)
-		# Each end points out of the row, read off the screen: whichever side of the row
-		# it sits on, it points that way. Tying the chevron to a fixed world side instead
-		# made them point at each other whenever the booth was approached from the far
-		# side, and made both of them point the same way from under the deck. A mirrored
-		# glyph still never shears, and now it can never lie about which way is out.
-		spr.flip_h = spr.position.x < ctr_x
+		# Which way is out of the row, taken from the row itself at this end: step from
+		# this end's own slot one place further out and see which side of the screen that
+		# lands on. Comparing against the row's centre instead was wrong whenever the end
+		# happened to sit on the far side of the middle slot - the arrow then pointed back
+		# into the row. Only when this end runs almost straight at the eye does that step
+		# collapse, and then the plain side-of-centre test takes over.
+		var out_x: float = 0.0
+		var pa: Vector3 = _row_point(float(dir) * 1.6)
+		var pb: Vector3 = _row_point(float(dir) * 2.4)
+		if not cam.is_position_behind(pa) and not cam.is_position_behind(pb):
+			out_x = cam.unproject_position(pb).x - cam.unproject_position(pa).x
+		if absf(out_x) < 6.0:
+			out_x = spr.position.x - ctr_x
+		spr.flip_h = out_x < 0.0
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:

@@ -576,6 +576,12 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
 	var square: float = 0.02 if boxes else 0.46
 	_torso(skel, mat, body_w, square)
+	# The trunk hangs off the chest bone, so any spine bend walks its hem away from the
+	# thigh roots and the butt looks detached while running. A pelvis that hangs off
+	# the hips bone - the very joint the legs rotate around - keeps that corner shut no
+	# matter what the spine does, because it rotates with the legs' pivot instead of
+	# with the ribs.
+	_pelvis(skel, mat, body_w, square)
 
 	# Shoulders and the neck column. Without these the slab stops at the chest and
 	# there is a visible hole from the collarbone up to the head.
@@ -585,6 +591,46 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 	_sphere(skel, "head.001", Vector3(0.0, 0.070, 0.0), float(st["head"]) * 1.05, mat)
 	# Hands are the end of the forearm, not a ball parked in the air: a short capsule
 	# that continues the forearm's own axis, so the wrist reads as a joint on a limb.
+
+
+static func _pelvis(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float, square: float) -> void:
+	var ih: int = skel.find_bone("hips")
+	var ic: int = skel.find_bone("chest")
+	if ih < 0 or ic < 0:
+		return
+	var gh: Transform3D = skel.get_bone_global_rest(ih)
+	var gc: Transform3D = skel.get_bone_global_rest(ic)
+	# Up the spine, in the hips' own space, same trick as the limb capsules.
+	var up: Vector3 = gh.basis.inverse() * (gc.origin - gh.origin)
+	if up.length() < 0.10:
+		return
+	var axis: Vector3 = up.normalized()
+	var height: float = 0.235
+	var radius: float = 0.132 * body_w
+	var mesh: Mesh
+	if absf(square - 0.02) < 0.01:
+		var bm: BoxMesh = BoxMesh.new()
+		bm.size = Vector3(radius * 1.9, height, radius * 1.55)
+		mesh = bm
+	else:
+		var cap: CapsuleMesh = CapsuleMesh.new()
+		cap.radius = radius
+		cap.height = maxf(height, radius * 2.0)
+		cap.radial_segments = 16
+		cap.rings = 6
+		mesh = cap
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.set_meta(&"skin_dummy", true)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	var basis: Basis = Basis.IDENTITY
+	if absf(axis.dot(Vector3.UP)) < 0.999:
+		basis = Basis(Quaternion(Vector3.UP, axis))
+	# Sits half a hand above the hip joint, so it fills the crotch and the top of both
+	# thighs at once without dropping below them like a diaper.
+	mi.transform = Transform3D(basis, axis * 0.035)
+	_attach(skel, "hips", mi)
 
 
 static func _collar(skel: Skeleton3D, mat: StandardMaterial3D, limb_scale: float) -> void:
