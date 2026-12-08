@@ -23,7 +23,7 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
-const TOP_Y: float = 17.0
+const TOP_Y: float = 20.0
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
@@ -40,18 +40,20 @@ const THROW_SPEED: float = 0.0
 # short radius that flattens it onto the run. A quarter-ellipse starting at a vertical
 # face meant every prop had to be dropped out of the sky onto a cliff - which is what
 # read as "it got smashed onto the floor" instead of "it came down the ramp".
-const SLOPE_END_Z: float = 32.647
+const SLOPE_END_Z: float = 31.400
 # The chute is one arc now, not a straight ramp with a rounded toe: a circle of radius
-# ARC_R tangent to the flat run at the bottom and entered at 55 degrees under the lip.
+# ARC_R tangent to the flat run at the bottom and entered at 65 degrees under the lip.
 # A full quarter circle (90 degrees) was the first attempt and it does not work as a
 # ramp: its top is a vertical wall, so a prop leaving the lip separates from the surface
 # immediately and slams into the curve metres below - a fall, not a slide. 55 degrees is
 # steep enough to read as a pipe, shallow enough that the prop stays on the surface.
-#   R = TOP_Y / (1 - cos 55 deg) = 39.86;  foot at R * sin 55 = 32.65
+# 55 degrees still read as a gentle slide, so the entry went to 65 and the bank to 20 m:
+# same tangent at the foot, far more drop above it.
+#   R = TOP_Y / (1 - cos 65 deg) = 34.64;  foot at R * sin 65 = 31.40
 # The whole chute is derived from TOP_Y, so raising the bank raises both the drop and
 # its footprint; every metre of added height is 2 * g * h of speed at the tangent point,
 # and nothing else has to be added to make the prop arrive faster.
-const ARC_R: float = 39.858
+const ARC_R: float = 34.640
 const CHUTE_JOIN_Y: float = 0.0
 # Where a prop is set down: on the ramp itself, a hand's width below the bank edge.
 # The line-up sits on the top of the arc, just under the lip. A shove off the flat bank
@@ -75,14 +77,14 @@ const MODEL_SPAN: float = 1.05
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.95, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.92, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.95, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.92, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.92, "damping": 0.02},
-	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.92, "damping": 0.02},
-	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.88, "damping": 0.02},
-	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.92, "damping": 0.03}
+	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.75, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.72, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.72, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.70, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.70, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.70, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.66, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.70, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -219,14 +221,15 @@ func _track_mat() -> PhysicsMaterial:
 	# to a default material with no bounce at all. A dead deck is the other half of
 	# "why doesn't it bounce": however elastic the prop was, the floor answered with
 	# nothing and it stuck exactly where it landed. Godot multiplies both restitutions,
-	# so 0.95 against 0.88-0.95 props lands at an effective 0.84-0.90.
+	# so 0.90 against 0.66-0.75 props lands at an effective 0.59-0.68: two or three
+	# bounces and then it settles. At 0.84-0.90 the props never stopped hopping.
 	if _track_physics == null:
 		_track_physics = PhysicsMaterial.new()
 		# 0.08 deck friction is ice: a sphere slid down the ramp without ever turning,
 		# which reads as a fake roll. Grip is what makes the slope's height, not the
 		# lack of friction, decide how far a prop travels.
 		_track_physics.friction = 0.48
-		_track_physics.bounce = 0.95
+		_track_physics.bounce = 0.90
 	return _track_physics
 
 
@@ -803,9 +806,14 @@ func _update_cards() -> void:
 		return
 	var picking: bool = _state == "select"
 	var n: int = maxi(1, _round_items.size())
-	var radius: float = 5.0
-	var spread: float = 0.28
-	var centre: Vector3 = Vector3(0.0, TOP_Y + 2.40, -4.3)
+	# The row is bent into a U: neighbours rise and step away from the camera, so the
+	# pick sits at the bottom of a shallow valley. On a flat line the row read as five
+	# things pinned to a wall; the bend gives the pick a place instead of a position.
+	var radius: float = 4.2
+	var spread: float = 0.40
+	var rise: float = 0.30
+	var depth: float = 0.45
+	var centre: Vector3 = Vector3(0.0, TOP_Y + 1.25, 0.55)
 	# Each prop is placed by its distance from the armed one, not by its index. The
 	# armed prop is therefore always in the same slot - dead centre - and it is the row
 	# that slides when the pick changes, like a loop of objects running past a fixed
@@ -829,7 +837,7 @@ func _update_cards() -> void:
 		var ang: float = d * spread
 		# World +x reads as screen left from this camera, so the sine is negated: a
 		# positive d lands on the right of the screen, which is what the arrow means.
-		var base: Vector3 = centre + Vector3(-radius * sin(ang), 0.0, radius * cos(ang))
+		var base: Vector3 = centre + Vector3(-radius * sin(ang), rise * d * d, -depth * d * d)
 		holder.set_meta(&"base_pos", base)
 		# One eased scalar drives everything: size, the step forward out of the row and
 		# the label colour. So the pick reads as a single gesture travelling along the row.
