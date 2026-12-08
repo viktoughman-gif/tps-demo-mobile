@@ -40,34 +40,34 @@ const THROW_SPEED: float = 0.0
 # short radius that flattens it onto the run. A quarter-ellipse starting at a vertical
 # face meant every prop had to be dropped out of the sky onto a cliff - which is what
 # read as "it got smashed onto the floor" instead of "it came down the ramp".
-const SLOPE_END_Z: float = 25.933
-# The chute is one arc now, not a straight ramp with a rounded toe: a circle of radius
-# ARC_R tangent to the flat run at the bottom and entered at 65 degrees under the lip.
-# A full quarter circle (90 degrees) was the first attempt and it does not work as a
-# ramp: its top is a vertical wall, so a prop leaving the lip separates from the surface
-# immediately and slams into the curve metres below - a fall, not a slide. 55 degrees is
-# steep enough to read as a pipe, shallow enough that the prop stays on the surface.
-# 55 and then 65 degrees still read as "a slide": the top half was gentle, so the prop
-# spent its speed in the wrong place. The entry is now 78 degrees - close enough to
-# vertical to read as the quarter pipe it is - and because the arc is concave (the prop
-# is held *inside* the curve) a steeper top cannot throw it off the surface; the normal
-# force only grows with speed. What a prop must not do is leave the *lip* across the
-# flat, so it is set down just under the lip on the wall itself.
-#   R = 21 / (1 - cos 78 deg) = 26.51;  foot at R * sin 78 = 25.93
-# The whole chute is derived from TOP_Y, so raising the bank raises both the drop and
-# its footprint; every metre of added height is 2 * g * h of speed at the tangent point,
-# and nothing else has to be added to make the prop arrive faster.
-const ARC_R: float = 26.512
+const SLOPE_END_Z: float = 41.359
+# The chute is TWO arcs, not one, and that is the whole fix for the hopping.
+# A single circle steep enough to read as a quarter pipe (78 deg) has a 26.5 m toe.
+# A prop arrives at 28 m/s, so v^2/R at the toe is 30 m/s^2 against a 28 m/s^2 world:
+# the floor can no longer pull it round, it is thrown off the toe in a straight line and
+# then spends four seconds bouncing across the flat - which is what "it hops for ages"
+# actually was. Shallow enough to pin it (55.9 deg) and the top reads as a slide again.
+# So: a tight 8 m lip that is all but vertical (84 deg), then a 55 m flare that lands
+# horizontal. Curvature is tight where the prop is slow and wide where it is fast, which
+# is what a real quarter pipe's clothoid does. At the toe v^2/R is 14 m/s^2, a fifth of
+# what gravity can supply, so the prop stays welded to the floor and just runs.
+const CHUTE_TOP_DEG: float = 84.0
+const CHUTE_MID_DEG: float = 45.0
+const CHUTE_LIP_R: float = 8.0
+const CHUTE_TOE_R: float = 55.2355
+const CHUTE_MID_Z: float = 2.2993
+const CHUTE_MID_Y: float = 16.1794
+const ARC_R: float = 55.2355
 const CHUTE_JOIN_Y: float = 0.0
 # Where a prop is set down: on the ramp itself, a hand's width below the bank edge.
 # The line-up sits on the top of the arc, just under the lip. A shove off the flat bank
 # was tried and it does not work: leaving a 55 degree surface at 3 m/s throws the prop
 # clear of the ramp and it lands metres lower, which is the fall this chute exists to
 # avoid. Held just above the surface with no speed, it slides the whole curve instead.
-const START_Z: float = 0.22
+const START_Z: float = 0.09
 const START_CLEAR: float = 0.72
 const SLOPE_DROP: float = 12.5
-const RUN_END_Z: float = 76.0
+const RUN_END_Z: float = 86.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
 
@@ -81,14 +81,14 @@ const MODEL_SPAN: float = 1.05
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.34, "bounce": 0.62, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.20, "bounce": 0.60, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.24, "bounce": 0.60, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.18, "bounce": 0.60, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.15, "bounce": 0.60, "damping": 0.02},
-	"crate": {"mass": 1.6, "friction": 0.15, "bounce": 0.60, "damping": 0.02},
-	"container": {"mass": 3.0, "friction": 0.12, "bounce": 0.55, "damping": 0.02},
-	"trolley": {"mass": 2.4, "friction": 0.17, "bounce": 0.60, "damping": 0.03}
+	"sphere": {"mass": 1.5, "friction": 0.34, "bounce": 0.55, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.20, "bounce": 0.50, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.24, "bounce": 0.48, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.18, "bounce": 0.48, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.46, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.46, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.42, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.17, "bounce": 0.46, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -234,7 +234,7 @@ func _track_mat() -> PhysicsMaterial:
 		# which reads as a fake roll. Grip is what makes the slope's height, not the
 		# lack of friction, decide how far a prop travels.
 		_track_physics.friction = 0.58
-		_track_physics.bounce = 0.55
+		_track_physics.bounce = 0.42
 	return _track_physics
 
 
@@ -266,16 +266,21 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 
 
 func _surface_y(z: float) -> float:
-	# Height of the running surface: flat bank, one circular arc, flat run. There is no
-	# straight section at all - the arc starts at 78 degrees under the lip and flattens
-	# continuously until it is tangent to the floor, which is what a quarter pipe is.
+	# Height of the running surface: flat bank, a tight lip arc, a wide toe flare, flat
+	# run. Still one smooth curve with no straight part above the floor - the tangent
+	# simply runs from 84 degrees at the lip to 0 at the toe.
 	if z <= SLOPE_START_Z:
 		return TOP_Y
 	if z >= SLOPE_END_Z:
 		return CHUTE_JOIN_Y
-	var sin_th: float = clampf((SLOPE_END_Z - z) / ARC_R, 0.0, 1.0)
-	var cos_th: float = sqrt(maxf(0.0, 1.0 - sin_th * sin_th))
-	return CHUTE_JOIN_Y + ARC_R * (1.0 - cos_th)
+	var deg: float = PI / 180.0
+	if z <= CHUTE_MID_Z:
+		var s1: float = sin(CHUTE_TOP_DEG * deg) - z / CHUTE_LIP_R
+		var c1: float = sqrt(maxf(0.0, 1.0 - s1 * s1))
+		return TOP_Y - CHUTE_LIP_R * (c1 - cos(CHUTE_TOP_DEG * deg))
+	var s2: float = sin(CHUTE_MID_DEG * deg) - (z - CHUTE_MID_Z) / CHUTE_TOE_R
+	var c2: float = sqrt(maxf(0.0, 1.0 - s2 * s2))
+	return CHUTE_MID_Y + CHUTE_TOE_R * (cos(CHUTE_MID_DEG * deg) - c2)
 
 
 func _arc_z_samples(count: int) -> Array:
@@ -283,10 +288,17 @@ func _arc_z_samples(count: int) -> Array:
 	# vertical and consecutive slices are metres apart, so the mesh came out as a
 	# staircase. Equal steps of the angle are equal steps along the curve.
 	var out: Array = []
-	var th_top: float = asin(clampf((SLOPE_END_Z - SLOPE_START_Z) / ARC_R, 0.0, 1.0))
-	for i in count + 1:
-		var th: float = th_top * (1.0 - float(i) / float(count))
-		out.append(SLOPE_END_Z - ARC_R * sin(th))
+	var deg: float = PI / 180.0
+	var th1: float = CHUTE_TOP_DEG * deg
+	var th2: float = CHUTE_MID_DEG * deg
+	var na: int = maxi(3, int(round(float(count) * (CHUTE_TOP_DEG - CHUTE_MID_DEG) / CHUTE_TOP_DEG)))
+	for i in na + 1:
+		var th: float = th1 + (th2 - th1) * float(i) / float(na)
+		out.append(CHUTE_LIP_R * (sin(th1) - sin(th)))
+	var nb: int = maxi(3, count - na)
+	for i in range(1, nb + 1):
+		var th: float = th2 * (1.0 - float(i) / float(nb))
+		out.append(SLOPE_END_Z - CHUTE_TOE_R * sin(th))
 	return out
 
 
@@ -374,7 +386,7 @@ func _build_arc_deck(r: float) -> void:
 	# Solid wedges, not one two-sided surface. A concave triangle surface has no
 	# thickness: a prop arriving at 25 m/s crossed it between two frames and kept going
 	# through the floor. Twenty closed wedges are cheap and cannot be tunnelled.
-	var wedges: int = 24
+	var wedges: int = 64
 	var za_list: Array = _arc_z_samples(wedges)
 	za_list.append(r + 0.8)
 	for i in wedges:
@@ -385,12 +397,9 @@ func _build_arc_deck(r: float) -> void:
 		# The slab is thickened along the surface normal, not straight down. Down is fine
 		# on the flat run-out, but the top of the chute is close to vertical, and 1.5 m
 		# "down" there is only a 0.3 m wall for a prop travelling at 20 m/s to get through.
-		var sa: float = clampf((SLOPE_END_Z - za) / r, 0.0, 1.0)
-		var ca: float = sqrt(maxf(0.0, 1.0 - sa * sa))
-		var sb: float = clampf((SLOPE_END_Z - zb) / r, 0.0, 1.0)
-		var cb: float = sqrt(maxf(0.0, 1.0 - sb * sb))
-		var oa: Vector3 = Vector3(0.0, -1.5 * ca, -1.5 * sa)
-		var ob: Vector3 = Vector3(0.0, -1.5 * cb, -1.5 * sb)
+		var m: float = (yb - ya) / maxf(0.0001, zb - za)
+		var oa: Vector3 = Vector3(0.0, -1.5, 1.5 * m) / sqrt(1.0 + m * m)
+		var ob: Vector3 = oa
 		var pts: PackedVector3Array = PackedVector3Array([
 			Vector3(-HALF_W, ya, za), Vector3(HALF_W, ya, za),
 			Vector3(-HALF_W, yb, zb), Vector3(HALF_W, yb, zb),
@@ -826,8 +835,8 @@ func _update_cards() -> void:
 	# arms frame the hill instead of hanging above the deck.
 	var radius: float = 4.2
 	var spread: float = 0.40
-	var rise: float = 0.40
-	var depth: float = 0.62
+	var rise: float = 0.06
+	var depth: float = 0.92
 	var centre: Vector3 = Vector3(0.0, TOP_Y + 1.35, 0.35)
 	# Each prop is placed by its distance from the armed one, not by its index. The
 	# armed prop is therefore always in the same slot - dead centre - and it is the row
@@ -1524,7 +1533,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# Mass follows the size: a prop twice as wide should hit twice as hard.
 	body.mass = float(tuning["mass"]) * 2.4
 	body.linear_damp = float(tuning["damping"])
-	body.angular_damp = 0.02
+	body.angular_damp = 0.30
 	# Pure gravity, just a heavier planet. The project now runs at 28 m/s^2 rather than
 	# Earth's 9.8, because a real 9.8 makes a 12 m drop hang for a second and a half and
 	# every impact lands soft. 1.0 here means props share that world gravity; the extra
