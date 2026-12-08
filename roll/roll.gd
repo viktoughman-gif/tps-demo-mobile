@@ -103,6 +103,10 @@ var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
 var _arrow_l: Panel = null
 var _arrow_r: Panel = null
+var _btn_lock: Panel = null
+var _btn_roll: Panel = null
+var _btn_edit: Panel = null
+var _angle_locked: bool = false
 var _marker: Node3D = null
 var _drop_point: Vector3 = Vector3.ZERO
 var _track_physics: PhysicsMaterial = null
@@ -794,6 +798,7 @@ func _apply_item_set() -> void:
 			continue
 		var slot: int = _round_items.find(str(kind))
 		holder.visible = slot >= 0
+		holder.set_meta(&"appear", 1.0)
 	if _armed >= n:
 		_armed = 0
 	_update_cards()
@@ -885,7 +890,11 @@ func _update_cards() -> void:
 		# travelling across the whole row: it reappears at the far end instead.
 		var d_prev: float = float(holder.get_meta(&"d_prev", d))
 		if absf(d_prev - d) > half:
+			# Wrapped from one end of the loop to the other: it used to teleport, which
+			# read as a hard cut. It now arrives small and grows into its slot, so the
+			# eye reads "it came round the far side" instead of "it popped".
 			holder.position = base
+			holder.set_meta(&"appear", 0.0)
 		holder.set_meta(&"d_prev", d)
 	_tick_cards(0.0)
 	if _marker != null:
@@ -914,10 +923,16 @@ func _tick_cards(delta: float) -> void:
 		var want: float = float(holder.get_meta(&"want_lift", 0.0))
 		var lift: float = lerpf(float(holder.get_meta(&"lift", want)), want, k)
 		holder.set_meta(&"lift", lift)
-		# Position is eased too: the row slides past, it does not snap slot to slot.
-		holder.position = holder.position.lerp(base + Vector3(0.0, 0.10, 0.42) * lift, k)
+		var k2: float = 0.0 if delta <= 0.0 else (1.0 - exp(-9.5 * delta))
+		var grow: float = lerpf(float(holder.get_meta(&"appear", 1.0)), 1.0, k2)
+		holder.set_meta(&"appear", grow)
+		# Position is eased too: the row slides past, it does not snap slot to slot. The
+		# small pull towards the viewer belongs to the grow-in, so a prop that has just
+		# come round the far side expands into its slot instead of appearing at full size.
+		var reach: Vector3 = Vector3(0.0, 0.10, 0.42) * lift + Vector3(0.0, 0.0, -0.45) * (1.0 - grow)
+		holder.position = holder.position.lerp(base + reach, k)
 		var sc: float = 1.0 + 0.34 * lift
-		holder.scale = Vector3.ONE * sc
+		holder.scale = Vector3.ONE * sc * lerpf(0.20, 1.0, grow)
 		var held: bool = _state == "aim" and str(kind) == _armed_kind()
 		if held:
 			# WYSIWYG: the model in the hand stands at exactly the angle the body will
@@ -932,6 +947,7 @@ func _tick_cards(delta: float) -> void:
 			var lit: Color = Color(1.0, 0.86, 0.42)
 			var dim: Color = Color(0.78, 0.84, 0.92)
 			tag.modulate = dim.lerp(lit, lift)
+			tag.modulate.a = clampf(grow * 1.6, 0.0, 1.0)
 
 
 func _rotate_items() -> void:
@@ -1082,6 +1098,73 @@ func _make_arrow(text: String, dir: int, root: Control) -> Panel:
 	panel.add_child(label)
 	root.add_child(panel)
 	return panel
+
+
+func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
+	var panel: Panel = Panel.new()
+	panel.name = nm
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box: StyleBoxFlat = StyleBoxFlat.new()
+	box.bg_color = Color(0.05, 0.06, 0.10, 0.88)
+	box.border_color = accent
+	box.set_border_width_all(3)
+	box.set_corner_radius_all(26)
+	panel.add_theme_stylebox_override("panel", box)
+	panel.anchor_left = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_top = 1.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = dx - width * 0.5
+	panel.offset_right = dx + width * 0.5
+	panel.offset_top = -bottom - height
+	panel.offset_bottom = -bottom
+	var label: Label = Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", font)
+	label.add_theme_color_override("font_color", accent)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.add_child(label)
+	root.add_child(panel)
+	panel.visible = false
+	return panel
+
+
+func _button_hit(pos: Vector2) -> bool:
+	# Two explicit steps instead of one guess: lock the angle, then send it. A finger
+# lifted after turning the prop must never be mistaken for "go".
+	for pair in [[_btn_lock, "lock"], [_btn_edit, "edit"], [_btn_roll, "roll"]]:
+		var panel: Panel = pair[0]
+		if panel == null or not panel.visible:
+			continue
+		if not panel.get_global_rect().grow(12.0).has_point(pos):
+			continue
+		if str(pair[1]) == "lock":
+			_angle_locked = true
+			_show_aim_buttons()
+			_update_hud()
+		elif str(pair[1]) == "edit":
+			_angle_locked = false
+			_show_aim_buttons()
+			_update_hud()
+		else:
+			_launch()
+		return true
+	return false
+
+
+func _show_aim_buttons() -> void:
+	var aiming: bool = _state == "aim"
+	if _btn_lock != null:
+		_btn_lock.visible = aiming and not _angle_locked
+	if _btn_roll != null:
+		_btn_roll.visible = aiming and _angle_locked
+	if _btn_edit != null:
+		_btn_edit.visible = aiming and _angle_locked
+	if _hint_label != null and aiming:
+		_hint_label.text = ("ANGLE LOCKED  ·  TAP ROLL TO SEND IT" if _angle_locked else "DRAG TO SPIN IT  ·  SET ANGLE WHEN IT SITS RIGHT")
 
 
 func _cycle_step(dir: int) -> void:
@@ -1242,6 +1325,9 @@ func _build_hud() -> void:
 	# nothing - the pointer test in _input now owns that job outright.
 	_arrow_l = _make_arrow("<", -1, root)
 	_arrow_r = _make_arrow(">", 1, root)
+	_btn_lock = _make_button(root, "BtnLock", "SET ANGLE", 400.0, 116.0, 0.0, 236.0, Color(0.98, 0.66, 0.24), 46)
+	_btn_roll = _make_button(root, "BtnRoll", "ROLL", 400.0, 116.0, 0.0, 236.0, Color(0.58, 0.92, 0.58), 52)
+	_btn_edit = _make_button(root, "BtnEdit", "EDIT", 168.0, 96.0, -320.0, 236.0, Color(0.72, 0.76, 0.84), 34)
 
 	_hint_label = Label.new()
 	_hint_label.add_theme_font_size_override("font_size", 28)
@@ -1279,9 +1365,9 @@ func _opponent_tags(on: bool) -> void:
 		var holder: Node3D = get_node_or_null("Opponent%d" % (i + 1)) as Node3D
 		if holder == null:
 			continue
-		var tag: Label3D = holder.get_node_or_null("Pick") as Label3D
-		if tag != null:
-			tag.visible = on
+		for c in holder.get_children():
+			if c is Label3D:
+				(c as Label3D).visible = on
 
 
 func _aim_quat() -> Quaternion:
@@ -1302,13 +1388,13 @@ func _enter_aim() -> void:
 	_state = "aim"
 	_aim_touch = false
 	_aim_move = 0.0
+	_angle_locked = false
+	_show_aim_buttons()
 	if _arrow_l != null:
 		_arrow_l.visible = false
 	if _arrow_r != null:
 		_arrow_r.visible = false
 	_opponent_tags(false)
-	if _hint_label != null:
-		_hint_label.text = "DRAG TO SPIN IT  ·  TAP TO ROLL"
 	_update_cards()
 	_update_hud()
 
@@ -1323,6 +1409,8 @@ func _start_round() -> void:
 	_aim_pitch = 0.0
 	_aim_touch = false
 	_aim_move = 0.0
+	_angle_locked = false
+	_show_aim_buttons()
 	if _arrow_l != null:
 		_arrow_l.visible = true
 	if _arrow_r != null:
@@ -1404,6 +1492,7 @@ func _launch() -> void:
 		return
 	_state = "cue"
 	_cue_t = 0.0
+	_show_aim_buttons()
 	_opponent_tags(true)
 	if _hint_label != null:
 		_hint_label.text = ""
@@ -1516,11 +1605,11 @@ func _input(event: InputEvent) -> void:
 	# Which one it was is decided on release by how far the finger travelled, so a shaky
 	# thumb never launches something it was only trying to turn.
 	if event is InputEventScreenDrag:
-		if _state == "aim":
+		if _state == "aim" and not _angle_locked:
 			_aim_spin(event.relative)
 		return
 	if event is InputEventMouseMotion:
-		if _state == "aim" and _aim_touch:
+		if _state == "aim" and _aim_touch and not _angle_locked:
 			_aim_spin(event.relative)
 		return
 	var at: Vector2 = Vector2.ZERO
@@ -1537,12 +1626,9 @@ func _input(event: InputEvent) -> void:
 		if down:
 			_aim_touch = true
 			_aim_move = 0.0
+			_button_hit(at)
 		else:
 			_aim_touch = false
-			if _aim_move < 16.0:
-				_launch()
-			else:
-				_update_hud()
 		return
 	if not down or _state != "select":
 		return
@@ -2058,7 +2144,7 @@ func _update_hud() -> void:
 	if _state == "select":
 		_armed_label.text = "TAP A PROP TO ROLL"
 	elif _state == "aim":
-		_armed_label.text = "%s   %d°   ·   TAP TO ROLL" % [_item_label(kind), int(round(_aim_yaw))]
+		_armed_label.text = "%s   %d°" % [_item_label(kind), int(round(_aim_yaw))]
 	else:
 		_armed_label.text = ""
 
