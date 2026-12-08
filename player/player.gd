@@ -22,7 +22,7 @@ const MOTION_INTERPOLATE_SPEED: float = 10.0
 const ROTATION_INTERPOLATE_SPEED: float = 10.0
 
 const MIN_AIRBORNE_TIME: float = 0.1
-const JUMP_SPEED: float = 6.4
+const JUMP_SPEED: float = 10.2
 const CLIMB_SPEED: float = 2.6
 # Nothing except an actual jump may push the body up faster than this while it
 # is standing on something. Without the cap a near vertical face (floor_max_angle

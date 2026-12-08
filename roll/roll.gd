@@ -779,7 +779,10 @@ func _update_cards() -> void:
 			continue
 		var d: float = float(slot) - float(n - 1) * 0.5
 		var ang: float = d * spread
-		var base: Vector3 = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
+		# Negative sine puts slot 0 on the left of the screen. Seen from behind the
+		# player, world +x is screen right, so the row used to read backwards and the
+		# default pick landed on the far right.
+		var base: Vector3 = centre + Vector3(-radius * sin(ang), 0.0, radius * cos(ang))
 		holder.set_meta(&"base_pos", base)
 		# One eased scalar drives everything: size, the step forward out of the row and
 		# the label colour. So the pick reads as a single gesture travelling along the row.
@@ -1472,10 +1475,11 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.mass = float(tuning["mass"]) * 2.4
 	body.linear_damp = float(tuning["damping"])
 	body.angular_damp = 0.02
-	# Pure gravity, just a heavier planet. 9.8 m/s^2 is correct for Earth and wrong for
-	# a game; Roblox's default 196.2 studs/s^2 converts to roughly 5x real gravity, and
-	# that is the feel being matched here. Still only gravity, no impulse at release.
-	body.gravity_scale = 2.0
+	# Pure gravity, just a heavier planet. The project now runs at 28 m/s^2 rather than
+	# Earth's 9.8, because a real 9.8 makes a 12 m drop hang for a second and a half and
+	# every impact lands soft. 1.0 here means props share that world gravity; the extra
+	# multiplier this used to carry would now stack to 56.
+	body.gravity_scale = 1.0
 	# At 20-25 m/s a prop moves 0.4 m per physics step: thicker moves straight through
 	# a 0.24 m wall between two frames and ends up off the side of the course.
 	body.continuous_cd = true

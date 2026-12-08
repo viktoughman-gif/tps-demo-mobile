@@ -229,3 +229,9 @@ environment/default_environment="res://default_env.tres"
 [physics]
 
 3d/physics_engine="Jolt Physics"
+
+; Earth is 9.8 m/s^2, which is why every third-person game on the planet multiplies
+; it: at 9.8 a 12 m drop hangs in the air for 1.56 s and every jump reads as slow
+; motion. Roblox runs 196.2 studs/s^2 (roughly 5.5x real gravity) and feels crisp;
+; 28 m/s^2 keeps that snap without turning the props into pinballs.
+3d/default_gravity=28.0
