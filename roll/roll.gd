@@ -23,7 +23,7 @@ const PLAYER_MODEL_SCENE: PackedScene = preload("res://player/model/player.glb")
 # The whole race fits in one view from the starting platform.
 # The player stands on a bank that is one step above the ramp lip, so looking
 # forward you actually see the hill instead of a flat horizon.
-const TOP_Y: float = 12.5
+const TOP_Y: float = 17.0
 # Everyone lines up on the flat top; the hill falls away from z = 0, so from just
 # behind the edge you look straight down the whole course.
 const SLOPE_START_Z: float = 0.0
@@ -40,15 +40,18 @@ const THROW_SPEED: float = 0.0
 # short radius that flattens it onto the run. A quarter-ellipse starting at a vertical
 # face meant every prop had to be dropped out of the sky onto a cliff - which is what
 # read as "it got smashed onto the floor" instead of "it came down the ramp".
-const SLOPE_END_Z: float = 24.010
+const SLOPE_END_Z: float = 32.647
 # The chute is one arc now, not a straight ramp with a rounded toe: a circle of radius
 # ARC_R tangent to the flat run at the bottom and entered at 55 degrees under the lip.
 # A full quarter circle (90 degrees) was the first attempt and it does not work as a
 # ramp: its top is a vertical wall, so a prop leaving the lip separates from the surface
 # immediately and slams into the curve metres below - a fall, not a slide. 55 degrees is
 # steep enough to read as a pipe, shallow enough that the prop stays on the surface.
-#   R = TOP_Y / (1 - cos 55 deg) = 29.31;  foot at R * sin 55 = 24.01
-const ARC_R: float = 29.310
+#   R = TOP_Y / (1 - cos 55 deg) = 39.86;  foot at R * sin 55 = 32.65
+# The whole chute is derived from TOP_Y, so raising the bank raises both the drop and
+# its footprint; every metre of added height is 2 * g * h of speed at the tangent point,
+# and nothing else has to be added to make the prop arrive faster.
+const ARC_R: float = 39.858
 const CHUTE_JOIN_Y: float = 0.0
 # Where a prop is set down: on the ramp itself, a hand's width below the bank edge.
 # The line-up sits on the top of the arc, just under the lip. A shove off the flat bank
@@ -58,7 +61,7 @@ const CHUTE_JOIN_Y: float = 0.0
 const START_Z: float = 0.90
 const START_CLEAR: float = 0.70
 const SLOPE_DROP: float = 12.5
-const RUN_END_Z: float = 62.0
+const RUN_END_Z: float = 76.0
 const HALF_W: float = 5.4
 const PLATFORM_Z: float = -18.0
 
@@ -452,9 +455,11 @@ func _build_side_wall(side: float) -> void:
 	# ended up off the course, and the solver has to guess which side it is on.
 	var shape: CollisionShape3D = CollisionShape3D.new()
 	var slab: BoxShape3D = BoxShape3D.new()
-	slab.size = Vector3(0.30, 21.0, RUN_END_Z + 0.6 - PLATFORM_Z)
+	# Tall enough that nothing leaving the chute at 35 m/s clears the top of the wall.
+	var wall_h: float = TOP_Y + 14.0
+	slab.size = Vector3(0.30, wall_h, RUN_END_Z + 0.6 - PLATFORM_Z)
 	shape.shape = slab
-	shape.position = Vector3(side * (HALF_W + 0.03), 5.0, (RUN_END_Z + 0.6 + PLATFORM_Z) * 0.5)
+	shape.position = Vector3(side * (HALF_W + 0.03), wall_h * 0.5 - 5.0, (RUN_END_Z + 0.6 + PLATFORM_Z) * 0.5)
 	body.add_child(shape)
 	add_child(body)
 

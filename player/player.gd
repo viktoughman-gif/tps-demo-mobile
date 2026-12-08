@@ -410,7 +410,10 @@ func apply_input(delta: float) -> void:
 			_climb_cooldown = 0.7
 	if _climb_hold > 0.0 and not player_input.roll_mode and is_on_floor() and velocity.y <= 0.2:
 		velocity.y = minf(CLIMB_SPEED, CLIMB_MAX_UP)
-	if is_on_floor():
+	# Not on the frame the jump was launched: the body still reports floor contact for
+	# a frame after a jump, and the slope block below would clamp the launch back onto
+	# the surface - a 30 degree ramp turned every jump into a slide along the ground.
+	if is_on_floor() and _jump_lift <= 0.0:
 		var n: Vector3 = get_floor_normal()
 		var flat_speed: float = Vector2(velocity.x, velocity.z).length()
 		if flat_speed > 0.05 and n.y < 0.985:
