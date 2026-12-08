@@ -101,8 +101,8 @@ var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
-var _arrow_l: MeshInstance3D = null
-var _arrow_r: MeshInstance3D = null
+var _arrow_l: Sprite3D = null
+var _arrow_r: Sprite3D = null
 var _arrow_root: Node3D = null
 # Tap feedback lives in the world too: the chevron itself kicks back instead of a
 # screen button flashing.
@@ -127,6 +127,9 @@ const CUE_TIME: float = 0.62
 const WRAP_OUT: float = 0.13
 # Finger travel that counts as one step of the circular row.
 const SWIPE_STEP: float = 46.0
+# On-screen width of the row arrows, in pixels: the same number at every distance,
+# which is what makes them behave like a billboard button and not like a prop.
+const ARROW_PX: float = 104.0
 var _cue_t: float = 0.0
 var _cue_body: RigidBody3D = null
 var _cue_vis: Node3D = null
@@ -1104,26 +1107,40 @@ func spawn_player() -> void:
 var _pip_on: bool = false
 
 
-func _make_chevron_mesh() -> ArrayMesh:
-	# A flat chevron drawn in the local XY plane, apex on +x, double sided. Flat because
-	# the node is billboarded at the camera every frame: it is a physical marker hanging
-	# off the row, not a decal pasted on the goggles.
-	var st: SurfaceTool = SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var apex: Vector2 = Vector2(0.62, 0.0)
-	var tail: Vector2 = Vector2(-0.26, 0.0)
-	var arm: float = 0.52
-	var half_w: float = 0.16
-	for sgn in [-1.0, 1.0]:
-		var tip: Vector2 = tail + Vector2(0.0, sgn * arm)
-		var dv: Vector2 = (apex - tip).normalized()
-		var nrm: Vector2 = Vector2(-dv.y, dv.x) * half_w
-		var quad: Array = [tip + nrm, tip - nrm, apex - nrm, apex + nrm]
-		for tri in [[0, 1, 2], [0, 2, 3]]:
-			for k in tri:
-				st.add_vertex(Vector3(quad[k].x, quad[k].y, 0.0))
-	st.generate_normals()
-	return st.commit()
+func _arrow_texture() -> ImageTexture:
+	# Drawn once at load: a real arrow - shaft plus a sharp head - instead of two bars
+	# butted together. Supersampled 4x4 so the point does not stair-step.
+	var n: int = 128
+	var img: Image = Image.create(n, n, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var sub: int = 4
+	var cx: float = float(n) * 0.5
+	for y in n:
+		for x in n:
+			var hits: int = 0
+			for sy in sub:
+				for sx in sub:
+					var px: float = float(x) + (float(sx) + 0.5) / float(sub)
+					var py: float = float(y) + (float(sy) + 0.5) / float(sub)
+					if _arrow_inside(px, py, float(n)):
+						hits += 1
+			if hits > 0:
+				var a: float = float(hits) / float(sub * sub)
+				img.set_pixel(x, y, Color(0.99, 0.62, 0.16, a))
+	return ImageTexture.create_from_image(img)
+
+
+func _arrow_inside(px: float, py: float, w: float) -> bool:
+	var cy: float = w * 0.5
+	# Shaft, then the head: a triangle whose half-width shrinks to zero at the tip.
+	if px >= 0.08 * w and px <= 0.60 * w and absf(py - cy) <= 0.078 * w:
+		return true
+	var base_x: float = 0.60 * w
+	var tip_x: float = 0.965 * w
+	if px >= base_x and px <= tip_x:
+		var t: float = (px - base_x) / (tip_x - base_x)
+		return absf(py - cy) <= 0.315 * w * (1.0 - t)
+	return false
 
 
 func _arrow_point(dir: int) -> Vector3:
@@ -1150,23 +1167,32 @@ func _build_world_arrows() -> void:
 	_arrow_root = Node3D.new()
 	_arrow_root.name = "RowArrows"
 	add_child(_arrow_root)
-	var mesh: ArrayMesh = _make_chevron_mesh()
-	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(0.99, 0.63, 0.18, 0.94)
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.no_depth_test = false
-	_arrow_l = MeshInstance3D.new()
-	_arrow_l.name = "ArrowL"
-	_arrow_l.mesh = mesh
-	_arrow_l.material_override = mat
-	_arrow_root.add_child(_arrow_l)
-	_arrow_r = MeshInstance3D.new()
-	_arrow_r.name = "ArrowR"
-	_arrow_r.mesh = mesh
-	_arrow_r.material_override = mat
-	_arrow_root.add_child(_arrow_r)
+	var tex: ImageTexture = _arrow_texture()
+	for dir in [-1, 1]:
+		var spr: Sprite3D = Sprite3D.new()
+		spr.name = "ArrowL" if dir < 0 else "ArrowR"
+		spr.texture = tex
+		# Billboard with a fixed pixel size is what Roblox's BillboardGui gives you:
+		# it always faces the eye, it does not shrink with distance, and it draws over
+		# the deck instead of vanishing behind it when you stand underneath the track.
+		spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		# fixed_size in this engine means "texture pixels = screen pixels", which blew
+		# the quad up into a full-screen sheet. The distance term is set by hand instead,
+		# recomputed every frame, which is the same result and behaves the same at any
+		# resolution.
+		spr.fixed_size = false
+		spr.no_depth_test = true
+		spr.render_priority = 10
+		spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+		spr.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+		spr.pixel_size = 0.02
+		if dir < 0:
+			spr.flip_h = true
+		_arrow_root.add_child(spr)
+		if dir < 0:
+			_arrow_l = spr
+		else:
+			_arrow_r = spr
 
 
 func _tick_world_arrows(delta: float) -> void:
@@ -1179,22 +1205,25 @@ func _tick_world_arrows(delta: float) -> void:
 	_pop_r = maxf(0.0, _pop_r - delta * 3.4)
 	if not live:
 		return
+	# A soft breathe so these read as live controls rather than paint on the wall, and
+	# the tap kick: the button grows under the finger instead of a screen flash.
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	# Billboard: the mesh lives in the camera's own axes, so it always faces the eye and
-	# never turns into a sliver when the player walks round the row.
-	var cb: Basis = cam.global_transform.basis.orthonormalized()
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var f: float = maxf(1.0, vp.y * 0.5 / tan(deg_to_rad(cam.fov * 0.5)))
+	var beat: float = 1.0 + 0.05 * sin(Time.get_ticks_msec() / 900.0)
 	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
-		var node: MeshInstance3D = pair[0]
+		var spr: Sprite3D = pair[0]
 		var dir: int = int(pair[1])
 		var pop: float = float(pair[2])
-		var sc: float = 1.30 * (1.0 + 0.22 * pop)
-		var b: Basis = Basis(cb.x * sc, cb.y * sc, cb.z * sc)
-		# Local +x is screen right, so the left marker is the same mesh turned half round.
-		if dir < 0:
-			b = b.rotated(Vector3(0.0, 0.0, 1.0), PI)
-		node.global_transform = Transform3D(b, _arrow_point(dir))
+		var pos: Vector3 = _arrow_point(dir)
+		spr.global_position = pos
+		# Keep ARROW_PX pixels wide at any distance: quad metres = wanted px * distance
+		# over focal length, and the texture is 128 texels across.
+		var dist: float = maxf(0.6, cam.global_position.distance_to(pos))
+		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
+		spr.pixel_size = px * dist / (128.0 * f)
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
@@ -1289,15 +1318,15 @@ func _arrow_hit(pos: Vector2) -> bool:
 	if cam == null:
 		return false
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var node: MeshInstance3D = pair[0]
+		var node: Sprite3D = pair[0]
 		if node == null or not node.visible:
 			continue
 		var c3: Vector3 = node.global_position
 		if cam.is_position_behind(c3):
 			continue
 		var c: Vector2 = cam.unproject_position(c3)
-		var e: Vector2 = cam.unproject_position(c3 + cam.global_transform.basis.y * 0.85)
-		var hit_r: float = maxf(58.0, c.distance_to(e) + 22.0)
+		# Constant on-screen size, so the touch target is constant too.
+		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
 		if c.distance_to(pos) < hit_r:
 			if _cycle_step(int(pair[1])):
 				if int(pair[1]) < 0:
