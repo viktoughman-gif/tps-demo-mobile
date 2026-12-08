@@ -1178,7 +1178,12 @@ func _build_world_arrows() -> void:
 		# Billboard with a fixed pixel size is what Roblox's BillboardGui gives you:
 		# it always faces the eye, it does not shrink with distance, and it draws over
 		# the deck instead of vanishing behind it when you stand underneath the track.
-		spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		# Not the engine's billboard: that keeps the sprite's own axes in screen space,
+		# so the arrow points "left of the screen" from every angle, even when you are
+		# standing under the deck and the row's left is somewhere else entirely. The
+		# facing is applied by hand below, together with a turn that follows the row's
+		# real axis.
+		spr.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 		# fixed_size in this engine means "texture pixels = screen pixels", which blew
 		# the quad up into a full-screen sheet. The distance term is set by hand instead,
 		# recomputed every frame, which is the same result and behaves the same at any
@@ -1222,11 +1227,28 @@ func _tick_world_arrows(delta: float) -> void:
 		var pop: float = float(pair[2])
 		var pos: Vector3 = _arrow_point(dir)
 		spr.global_position = pos
+		# Which way "along the row" looks from here: the screen offset between the two
+		# outermost slots, not the 3D tangent. The tangent dives away into the depth of
+		# the fan and would tilt the arrow down the screen; what the eye reads as the
+		# row's left and right is the projected offset. Standing under the deck, that
+		# offset flips, and the arrow turns with it.
+		# Centre slot to the slot one step out on that side: that is the direction the
+		# row itself reads as running from where the eye is standing, and it uses the
+		# near slots instead of the deep ends of the fan, which project almost straight
+		# up and would tilt the arrow.
+		var sa: Vector2 = cam.unproject_position(_row_point(0.0))
+		var sb: Vector2 = cam.unproject_position(_row_point(float(dir) * 1.0))
+		var dv: Vector2 = sb - sa
+		var turn: float = atan2(-dv.y, dv.x) + (PI if dir < 0 else 0.0)
 		# Keep ARROW_PX pixels wide at any distance: quad metres = wanted px * distance
 		# over focal length, and the texture is 128 texels across.
 		var dist: float = maxf(0.6, cam.global_position.distance_to(pos))
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
 		spr.pixel_size = px * dist / (128.0 * f)
+		var cb: Basis = cam.global_transform.basis.orthonormalized()
+		# Unit-scale basis: the size comes from pixel_size, so the quad keeps the same
+		# world width and the sprite keeps the same pixel width at any distance.
+		spr.global_transform = Transform3D(cb.rotated(Vector3(0.0, 0.0, 1.0), turn), pos)
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:

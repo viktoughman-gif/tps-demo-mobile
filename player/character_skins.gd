@@ -59,7 +59,7 @@ const STYLES: Dictionary = {
 # Joint pairs turned into rounded white limbs, measured from the rig's own rest
 # pose so any humanoid body reads correctly without hand-tuning numbers.
 const LIMBS: Array = [
-	["neck", "head.001", 0.070],
+	["neck", "head.001", 0.060],
 	["upper_arm.L", "forearm.L", 0.060],
 	["forearm.L", "hand.L", 0.045],
 	["upper_arm.R", "forearm.R", 0.060],
@@ -571,9 +571,11 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 	_collar(skel, mat, limb_scale)
 
 	# Head and hands: spheres read as a blank mannequin head without any face.
-	_sphere(skel, "head.001", Vector3(0.0, 0.095, 0.0), float(st["head"]) * 1.05, mat)
-	_sphere(skel, "hand.L", Vector3.ZERO, 0.052 * limb_scale, mat)
-	_sphere(skel, "hand.R", Vector3.ZERO, 0.052 * limb_scale, mat)
+	_sphere(skel, "head.001", Vector3(0.0, 0.070, 0.0), float(st["head"]) * 1.05, mat)
+	# Hands are the end of the forearm, not a ball parked in the air: a short capsule
+	# that continues the forearm's own axis, so the wrist reads as a joint on a limb.
+	_end_cap(skel, mat, "forearm.L", "hand.L", 0.052 * limb_scale, 0.190)
+	_end_cap(skel, mat, "forearm.R", "hand.R", 0.052 * limb_scale, 0.190)
 
 
 static func _collar(skel: Skeleton3D, mat: StandardMaterial3D, limb_scale: float) -> void:
@@ -694,6 +696,39 @@ static func _attach(skel: Skeleton3D, bone: String, item: Node3D) -> void:
 	att.bone_name = bone
 	skel.add_child(att)
 	att.add_child(item)
+
+
+static func _end_cap(skel: Skeleton3D, mat: StandardMaterial3D, from_bone: String, bone: String, radius: float, length: float) -> void:
+	# A capsule that runs on past the joint along the limb it belongs to.
+	var ia: int = skel.find_bone(from_bone)
+	var ib: int = skel.find_bone(bone)
+	if ia < 0 or ib < 0:
+		return
+	var ga: Transform3D = skel.get_bone_global_rest(ia)
+	var gb: Transform3D = skel.get_bone_global_rest(ib)
+	# Measured in the space of the bone the mesh is attached to. Reading it in the
+	# forearm's space and then parenting it to the hand put the stub a hand's length
+	# past the wrist, which is why the old hand floated.
+	var delta: Vector3 = gb.basis.inverse() * (ga.origin - gb.origin)
+	if delta.length() < 0.01:
+		return
+	var dir: Vector3 = delta.normalized()
+	var cap: CapsuleMesh = CapsuleMesh.new()
+	cap.radius = radius
+	cap.height = maxf(length, radius * 2.0)
+	cap.radial_segments = 12
+	cap.rings = 4
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = cap
+	mi.material_override = mat
+	mi.set_meta(&"skin_dummy", true)
+	var basis: Basis = Basis.IDENTITY
+	if absf(dir.dot(Vector3.UP)) < 0.999:
+		basis = Basis(Quaternion(Vector3.UP, dir))
+	# Pushed back up the limb so it melts into the forearm capsule instead of ending
+	# in its own bead: one continuous arm, wrist to fingertip.
+	mi.transform = Transform3D(basis, dir * 0.05)
+	_attach(skel, bone, mi)
 
 
 static func _sphere(skel: Skeleton3D, bone: String, at: Vector3, radius: float, mat: StandardMaterial3D) -> void:
