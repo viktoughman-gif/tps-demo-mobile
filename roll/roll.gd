@@ -133,6 +133,14 @@ var _cue_from_q: Quaternion = Quaternion.IDENTITY
 var _cue_to_q: Quaternion = Quaternion.IDENTITY
 var _cue_rec: Dictionary = {}
 var _swipe: float = 0.0
+# Only a finger that lands on a prop moves the props. Dragging empty space still turns
+# the camera, so the row never steals the look pad.
+var _grab_slot: int = -1
+var _drag_total: float = 0.0
+var _press_at: Vector2 = Vector2.ZERO
+# One step needs its shrink to finish before the next one starts; a hard flick used to
+# queue three steps and teleport the row mid-animation.
+var _cycle_hold: float = 0.0
 # Holding the prop before the drop: yaw spins it on the spot, pitch tips it forward, so
 # a box can start on an edge and a drum can start on its rim. The angle is what the body
 # is released with, not a decoration.
@@ -1207,6 +1215,9 @@ func _cycle_step(dir: int) -> void:
 	if _state != "select":
 		return
 	var n: int = maxi(1, _round_items.size())
+	if _cycle_hold > 0.0:
+		return
+	_cycle_hold = WRAP_OUT + 0.02
 	# The arrow is a question, not a scroll: "give me the one on the right". So the
 	# index steps the way the arrow points and the row slides the other way to make
 	# room, which is what a picked-up object looks like.
@@ -1517,6 +1528,31 @@ func _ui_swallows(pos: Vector2) -> bool:
 	return false
 
 
+func _item_screen_hit(pos: Vector2) -> int:
+	# Screen-space disc around each model, sized by its current scale so the lifted and
+	# armed ones read as bigger targets.
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or _shelf_root == null:
+		return -1
+	var best: int = -1
+	var best_d: float = 1.0e9
+	var index: int = 0
+	for kind in _round_items:
+		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
+		if holder != null and holder.visible:
+			var p: Vector3 = holder.global_position
+			if not cam.is_position_behind(p):
+				var c: Vector2 = cam.unproject_position(p)
+				var r3: Vector2 = cam.unproject_position(p + cam.global_transform.basis.x * (0.52 * holder.scale.x))
+				var hit_r: float = maxf(28.0, c.distance_to(r3) + 18.0)
+				var d: float = c.distance_to(pos)
+				if d < hit_r and d < best_d:
+					best_d = d
+					best = index
+		index += 1
+	return best
+
+
 func _pick_item_at(pos: Vector2) -> void:
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null or _shelf_root == null:
@@ -1669,7 +1705,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenDrag:
 		if _state == "aim" and not _angle_locked:
 			_aim_spin(event.relative)
-		elif _state == "select":
+		elif _state == "select" and _grab_slot >= 0:
+			_drag_total += absf(event.relative.x)
 			_swipe += event.relative.x
 			if absf(_swipe) > SWIPE_STEP:
 				_cycle_step(-1 if _swipe > 0.0 else 1)
@@ -1678,7 +1715,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and _aim_touch:
 		if _state == "aim" and not _angle_locked:
 			_aim_spin(event.relative)
-		elif _state == "select":
+		elif _state == "select" and _grab_slot >= 0:
+			_drag_total += absf(event.relative.x)
 			_swipe += event.relative.x
 			if absf(_swipe) > SWIPE_STEP:
 				_cycle_step(-1 if _swipe < 0.0 else 1)
@@ -1694,8 +1732,26 @@ func _input(event: InputEvent) -> void:
 		down = event.pressed
 	else:
 		return
-	if _state == "select" and down:
-		_swipe = 0.0
+	if _state == "select":
+		if down:
+			_swipe = 0.0
+			_drag_total = 0.0
+			_press_at = at
+			# Grab means the finger is on a model, and a grab is decided on release: a
+			# tap still picks it, a sideways pull slides the row.
+			_grab_slot = _item_screen_hit(at)
+			if _arrow_hit(at):
+				return
+			if _ui_swallows(at):
+				return
+			if _grab_slot < 0:
+				_pick_item_at(at)
+			return
+		var was_grab: int = _grab_slot
+		_grab_slot = -1
+		if was_grab >= 0 and _drag_total < 26.0:
+			_pick_item_at(_press_at)
+		return
 	if _state == "aim":
 		if down:
 			_aim_touch = true
@@ -1706,11 +1762,6 @@ func _input(event: InputEvent) -> void:
 		return
 	if not down or _state != "select":
 		return
-	if _arrow_hit(at):
-		return
-	if _ui_swallows(at):
-		return
-	_pick_item_at(at)
 
 
 func _drop_all() -> void:
@@ -2112,12 +2163,14 @@ func _process(delta: float) -> void:
 	_send_roll(delta)
 	_keep_on_map()
 	_tick_cards(delta)
+	if _cycle_hold > 0.0:
+		_cycle_hold = maxf(0.0, _cycle_hold - delta)
 	if input_sync != null:
 		input_sync.aiming = false
 		# Picking and turning are the same gesture as looking around: on a phone the
 		# right-hand look pad would eat every drag. The pad is dead until the prop is
 		# away, and comes back the moment the race starts.
-		input_sync.look_locked = _state == "select" or _state == "aim"
+		input_sync.look_locked = _state == "aim" or (_state == "select" and _grab_slot >= 0)
 
 	if _state == "cue":
 		_tick_cue(delta)
