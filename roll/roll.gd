@@ -2080,8 +2080,25 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 var _haptic_at: int = 0
 
 
+func _my_roller_body() -> RigidBody3D:
+	# The one prop this machine owns. Everyone else's crate slamming into the deck is
+	# not this player's impact: buzzing for it made the whole field feel like it was
+	# happening inside the phone.
+	var own: Variant = _pov_rec.get("body", null) if not _pov_rec.is_empty() else null
+	if own != null and is_instance_valid(own):
+		return own as RigidBody3D
+	for rec in _racers:
+		if bool(rec.get("player", false)):
+			var b: Variant = rec.get("body", null)
+			if b != null and is_instance_valid(b):
+				return b as RigidBody3D
+	return null
+
+
 func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
 	if body == null or not is_instance_valid(body):
+		return
+	if body != _my_roller_body():
 		return
 	var speed: float = body.linear_velocity.length()
 	if speed < 3.2:
