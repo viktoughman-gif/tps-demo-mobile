@@ -101,8 +101,13 @@ var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
-var _arrow_l: Panel = null
-var _arrow_r: Panel = null
+var _arrow_l: MeshInstance3D = null
+var _arrow_r: MeshInstance3D = null
+var _arrow_root: Node3D = null
+# Tap feedback lives in the world too: the chevron itself kicks back instead of a
+# screen button flashing.
+var _pop_l: float = 0.0
+var _pop_r: float = 0.0
 var _btn_lock: Panel = null
 var _btn_roll: Panel = null
 var _btn_edit: Panel = null
@@ -913,10 +918,6 @@ func _update_cards() -> void:
 		# The hoop lay in the horizontal plane, so from eye level it read as an orange
 		# bar skewered through the model. Emphasis on the model itself marks the pick.
 		_marker.visible = false
-	if _arrow_l != null:
-		_arrow_l.visible = _state == "select"
-	if _arrow_r != null:
-		_arrow_r.visible = _state == "select"
 
 
 func _tick_cards(delta: float) -> void:
@@ -1103,41 +1104,97 @@ func spawn_player() -> void:
 var _pip_on: bool = false
 
 
-func _make_arrow(text: String, dir: int, root: Control) -> Panel:
-	var panel: Panel = Panel.new()
-	panel.name = "ArrowL" if dir < 0 else "ArrowR"
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var box: StyleBoxFlat = StyleBoxFlat.new()
-	box.bg_color = Color(0.05, 0.06, 0.10, 0.80)
-	box.border_color = Color(0.98, 0.62, 0.20)
-	box.set_border_width_all(3)
-	box.set_corner_radius_all(22)
-	panel.add_theme_stylebox_override("panel", box)
-	panel.anchor_top = 0.5
-	panel.anchor_bottom = 0.5
-	if dir < 0:
-		panel.anchor_left = 0.0
-		panel.anchor_right = 0.0
-		panel.offset_left = 26.0
-		panel.offset_right = 162.0
-	else:
-		panel.anchor_left = 1.0
-		panel.anchor_right = 1.0
-		panel.offset_left = -162.0
-		panel.offset_right = -26.0
-	panel.offset_top = -74.0
-	panel.offset_bottom = 74.0
-	var label: Label = Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", 62)
-	label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.52))
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	panel.add_child(label)
-	root.add_child(panel)
-	return panel
+func _make_chevron_mesh() -> ArrayMesh:
+	# A flat chevron drawn in the local XY plane, apex on +x, double sided. Flat because
+	# the node is billboarded at the camera every frame: it is a physical marker hanging
+	# off the row, not a decal pasted on the goggles.
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var apex: Vector2 = Vector2(0.62, 0.0)
+	var tail: Vector2 = Vector2(-0.26, 0.0)
+	var arm: float = 0.52
+	var half_w: float = 0.16
+	for sgn in [-1.0, 1.0]:
+		var tip: Vector2 = tail + Vector2(0.0, sgn * arm)
+		var dv: Vector2 = (apex - tip).normalized()
+		var nrm: Vector2 = Vector2(-dv.y, dv.x) * half_w
+		var quad: Array = [tip + nrm, tip - nrm, apex - nrm, apex + nrm]
+		for tri in [[0, 1, 2], [0, 2, 3]]:
+			for k in tri:
+				st.add_vertex(Vector3(quad[k].x, quad[k].y, 0.0))
+	st.generate_normals()
+	return st.commit()
+
+
+func _arrow_point(dir: int) -> Vector3:
+	# Sits on the arm of the row itself: same depth as the outermost prop, pushed
+	# sideways past it. Fixed in the world, so walking around the basket keeps them
+	# attached to the basket instead of sliding across the glass.
+	var half: float = float(maxi(1, _round_items.size())) * 0.5
+	var d: float = maxf(1.6, half - 0.5) * float(dir)
+	var p: Vector3 = _row_point(d)
+	p.x -= float(dir) * 2.05
+	p.y -= 0.10
+	return p
+
+
+func _row_point(d: float) -> Vector3:
+	var centre: Vector3 = Vector3(0.0, TOP_Y + 1.35, 0.35)
+	var ang: float = d * 0.40
+	return centre + Vector3(-4.2 * sin(ang), 0.06 * d * d, 0.92 * d * d)
+
+
+func _build_world_arrows() -> void:
+	if _arrow_root != null:
+		return
+	_arrow_root = Node3D.new()
+	_arrow_root.name = "RowArrows"
+	add_child(_arrow_root)
+	var mesh: ArrayMesh = _make_chevron_mesh()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.99, 0.63, 0.18, 0.94)
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.no_depth_test = false
+	_arrow_l = MeshInstance3D.new()
+	_arrow_l.name = "ArrowL"
+	_arrow_l.mesh = mesh
+	_arrow_l.material_override = mat
+	_arrow_root.add_child(_arrow_l)
+	_arrow_r = MeshInstance3D.new()
+	_arrow_r.name = "ArrowR"
+	_arrow_r.mesh = mesh
+	_arrow_r.material_override = mat
+	_arrow_root.add_child(_arrow_r)
+
+
+func _tick_world_arrows(delta: float) -> void:
+	if _arrow_l == null or _arrow_r == null:
+		return
+	var live: bool = _state == "select"
+	_arrow_l.visible = live
+	_arrow_r.visible = live
+	_pop_l = maxf(0.0, _pop_l - delta * 3.4)
+	_pop_r = maxf(0.0, _pop_r - delta * 3.4)
+	if not live:
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	# Billboard: the mesh lives in the camera's own axes, so it always faces the eye and
+	# never turns into a sliver when the player walks round the row.
+	var cb: Basis = cam.global_transform.basis.orthonormalized()
+	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
+		var node: MeshInstance3D = pair[0]
+		var dir: int = int(pair[1])
+		var pop: float = float(pair[2])
+		var sc: float = 1.30 * (1.0 + 0.22 * pop)
+		var b: Basis = Basis(cb.x * sc, cb.y * sc, cb.z * sc)
+		# Local +x is screen right, so the left marker is the same mesh turned half round.
+		if dir < 0:
+			b = b.rotated(Vector3(0.0, 0.0, 1.0), PI)
+		node.global_transform = Transform3D(b, _arrow_point(dir))
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
@@ -1208,15 +1265,15 @@ func _show_aim_buttons() -> void:
 		_hint_label.text = ("ANGLE LOCKED  ·  TAP ROLL TO SEND IT" if _angle_locked else "DRAG TO SPIN IT  ·  SET ANGLE WHEN IT SITS RIGHT")
 
 
-func _cycle_step(dir: int) -> void:
+func _cycle_step(dir: int) -> bool:
 	# The row is laid out by distance from the armed prop, so "next on the right" is
 	# simply the next index: the item one step over comes to the centre and everything
 	# else slides one slot the other way.
 	if _state != "select":
-		return
+		return false
 	var n: int = maxi(1, _round_items.size())
 	if _cycle_hold > 0.0:
-		return
+		return false
 	_cycle_hold = WRAP_OUT + 0.02
 	# The arrow is a question, not a scroll: "give me the one on the right". So the
 	# index steps the way the arrow points and the row slides the other way to make
@@ -1224,15 +1281,29 @@ func _cycle_step(dir: int) -> void:
 	_armed = (_armed + dir + n) % n
 	_update_cards()
 	_update_hud()
+	return true
 
 
 func _arrow_hit(pos: Vector2) -> bool:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return false
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var panel: Panel = pair[0]
-		if panel == null or not panel.visible:
+		var node: MeshInstance3D = pair[0]
+		if node == null or not node.visible:
 			continue
-		if panel.get_global_rect().grow(16.0).has_point(pos):
-			_cycle_step(int(pair[1]))
+		var c3: Vector3 = node.global_position
+		if cam.is_position_behind(c3):
+			continue
+		var c: Vector2 = cam.unproject_position(c3)
+		var e: Vector2 = cam.unproject_position(c3 + cam.global_transform.basis.y * 0.85)
+		var hit_r: float = maxf(58.0, c.distance_to(e) + 22.0)
+		if c.distance_to(pos) < hit_r:
+			if _cycle_step(int(pair[1])):
+				if int(pair[1]) < 0:
+					_pop_l = 1.0
+				else:
+					_pop_r = 1.0
 			return true
 	return false
 
@@ -1367,11 +1438,9 @@ func _build_hud() -> void:
 	_armed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	root.add_child(_armed_label)
 
-	# Real, tappable arrows: two fat panels with a bar in the middle of the screen.
-	# The old ones were Buttons buried under the touch layer, so a press landed on
-	# nothing - the pointer test in _input now owns that job outright.
-	_arrow_l = _make_arrow("<", -1, root)
-	_arrow_r = _make_arrow(">", 1, root)
+	# The row's arrows are part of the row: two chevrons hanging off the ends of the
+	# basket in the world, not a screen overlay.
+	_build_world_arrows()
 	_btn_lock = _make_button(root, "BtnLock", "SET ANGLE", 400.0, 116.0, 0.0, 236.0, Color(0.98, 0.66, 0.24), 46)
 	_btn_roll = _make_button(root, "BtnRoll", "ROLL", 400.0, 116.0, 0.0, 236.0, Color(0.58, 0.92, 0.58), 52)
 	_btn_edit = _make_button(root, "BtnEdit", "EDIT", 168.0, 96.0, -320.0, 236.0, Color(0.72, 0.76, 0.84), 34)
@@ -1460,10 +1529,6 @@ func _enter_aim() -> void:
 	_aim_move = 0.0
 	_angle_locked = false
 	_show_aim_buttons()
-	if _arrow_l != null:
-		_arrow_l.visible = false
-	if _arrow_r != null:
-		_arrow_r.visible = false
 	_opponent_tags(false)
 	_update_cards()
 	_update_hud()
@@ -1481,10 +1546,6 @@ func _start_round() -> void:
 	_aim_move = 0.0
 	_angle_locked = false
 	_show_aim_buttons()
-	if _arrow_l != null:
-		_arrow_l.visible = true
-	if _arrow_r != null:
-		_arrow_r.visible = true
 	_end_delay = 0.0
 	_racers.clear()
 	_pov_rec = {}
@@ -1739,9 +1800,10 @@ func _input(event: InputEvent) -> void:
 			_press_at = at
 			# Grab means the finger is on a model, and a grab is decided on release: a
 			# tap still picks it, a sideways pull slides the row.
-			_grab_slot = _item_screen_hit(at)
+			_grab_slot = -1
 			if _arrow_hit(at):
 				return
+			_grab_slot = _item_screen_hit(at)
 			if _ui_swallows(at):
 				return
 			if _grab_slot < 0:
@@ -2163,6 +2225,7 @@ func _process(delta: float) -> void:
 	_send_roll(delta)
 	_keep_on_map()
 	_tick_cards(delta)
+	_tick_world_arrows(delta)
 	if _cycle_hold > 0.0:
 		_cycle_hold = maxf(0.0, _cycle_hold - delta)
 	if input_sync != null:
