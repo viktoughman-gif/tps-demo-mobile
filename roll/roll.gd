@@ -93,6 +93,19 @@ var _round: int = 0
 var _wins: int = 0
 var _state: String = "select"
 var _armed: int = 0
+# Hand-off from the picker to the track: the real prop, not a ghost copy, travels from
+# the row to the top of the chute before the physics takes over.
+const CUE_TIME: float = 0.62
+var _cue_t: float = 0.0
+var _cue_body: RigidBody3D = null
+var _cue_vis: Node3D = null
+var _cue_vis_base: Vector3 = Vector3.ONE
+var _cue_vis_from: Vector3 = Vector3.ONE
+var _cue_from: Vector3 = Vector3.ZERO
+var _cue_to: Vector3 = Vector3.ZERO
+var _cue_from_q: Quaternion = Quaternion.IDENTITY
+var _cue_to_q: Quaternion = Quaternion.IDENTITY
+var _cue_rec: Dictionary = {}
 var _swipe: float = 0.0
 var _round_items: Array = []
 const SET_SIZE: int = 5
@@ -661,6 +674,8 @@ func _build_shelf() -> void:
 		_ring_cache[id] = radius
 		_holder_radius[id] = span * 0.5 * sc
 
+		holder.set_meta(&"hl", _apply_highlight(wrap))
+
 		var name_tag: Label3D = Label3D.new()
 		name_tag.name = "Name"
 		name_tag.text = _item_label(id)
@@ -711,6 +726,36 @@ func _apply_item_set() -> void:
 	if _armed >= n:
 		_armed = 0
 	_update_cards()
+
+
+func _collect_meshes(node: Node, out: Array) -> void:
+	if node is MeshInstance3D:
+		out.append(node)
+	for child in node.get_children():
+		_collect_meshes(child, out)
+
+
+func _apply_highlight(root: Node3D) -> Array:
+	# material_overlay is a second pass over the same geometry, so one fresnel shader
+	# gives every prop - whatever materials it shipped with - the same outline.
+	var mats: Array = []
+	var meshes: Array = []
+	_collect_meshes(root, meshes)
+	var shader: Shader = load("res://roll/highlight.gdshader")
+	for mi in meshes:
+		var mat: ShaderMaterial = ShaderMaterial.new()
+		mat.shader = shader
+		mat.set_shader_parameter("amount", 0.0)
+		(mi as MeshInstance3D).material_overlay = mat
+		mats.append(mat)
+	return mats
+
+
+func _set_highlight(holder: Node3D, amount: float) -> void:
+	var mats: Array = holder.get_meta(&"hl", [])
+	for m in mats:
+		if m is ShaderMaterial:
+			(m as ShaderMaterial).set_shader_parameter("amount", amount)
 
 
 func _update_cards() -> void:
@@ -775,6 +820,7 @@ func _tick_cards(delta: float) -> void:
 		if cam != null:
 			var to_cam: Vector3 = cam.global_position - holder.position
 			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
+		_set_highlight(holder, lift)
 		var tag: Label3D = holder.get_node_or_null("Name") as Label3D
 		if tag != null:
 			var lit: Color = Color(1.0, 0.86, 0.42)
@@ -1219,11 +1265,114 @@ func _pick_item_at(pos: Vector2) -> void:
 
 
 func _launch() -> void:
-	# Tap = launch. The prop is set down on the top of the chute and the ramp does the
-	# rest; there is no aim step to confirm afterwards.
+	# Tap the armed prop and it *travels* to the chute: the same body the race will use
+	# is built where the model stands, held frozen, and eased onto the ramp. Nothing is
+	# teleported, and the drop does not begin until the prop has arrived.
 	if _state != "select":
 		return
-	_drop_all()
+	_state = "cue"
+	_cue_t = 0.0
+	if _hint_label != null:
+		_hint_label.text = ""
+	var kind: String = _armed_kind()
+	var holder: Node3D = _shelf_root.get_node_or_null(kind) as Node3D
+	_cue_from_q = Quaternion.IDENTITY
+	if holder != null:
+		_cue_from = holder.global_position
+		_cue_from_q = holder.global_transform.basis.get_rotation_quaternion()
+	else:
+		_cue_from = _start_point(1)
+	_cue_to = _start_point(1)
+	# The row goes away in the same frame the prop leaves it, so the audience sees one
+	# object moving rather than a model disappearing and another falling.
+	_update_cards()
+
+	var rec: Dictionary = _add_racer("YOU", kind, _cue_from)
+	var body: RigidBody3D = rec["body"]
+	body.global_position = _cue_from
+	_cue_to_q = body.quaternion
+	body.quaternion = _cue_from_q
+	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	body.freeze = true
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	_cue_body = body
+	_cue_vis = body.get_node_or_null("Visual") as Node3D
+	if _cue_vis != null:
+		# It leaves the row at the size it was shown at there, then settles to race size.
+		_cue_vis_base = _cue_vis.scale
+		_cue_vis_from = _cue_vis_base * 1.34
+		_cue_vis.scale = _cue_vis_from
+	rec["done"] = true
+	var tag0: Label3D = rec.get("tag", null)
+	if tag0 != null:
+		tag0.visible = false
+	_cue_rec = rec
+	_racers.append(rec)
+	_pov_rec = rec
+	_pov_seeded = false
+	if not _pip_on:
+		_pip_on = true
+		_build_pip()
+	_update_hud()
+
+
+func _tick_cue(delta: float) -> void:
+	if _state != "cue":
+		return
+	_cue_t += delta
+	var u: float = clampf(_cue_t / CUE_TIME, 0.0, 1.0)
+	# Smoothstep: no jerk at either end, so it reads as the prop being carried over.
+	var e: float = u * u * (3.0 - 2.0 * u)
+	if _cue_body != null and is_instance_valid(_cue_body):
+		# A shallow arc above the straight line - a prop sliding through the air on a
+		# string looks like a UI element; one that hops looks like an object.
+		_cue_body.global_position = _cue_from.lerp(_cue_to, e) + Vector3.UP * (sin(PI * u) * 0.55)
+		_cue_body.quaternion = _cue_from_q.slerp(_cue_to_q, e)
+	if _cue_vis != null and is_instance_valid(_cue_vis):
+		_cue_vis.scale = _cue_vis_from.lerp(_cue_vis_base, e)
+	if u >= 1.0:
+		_release_cue()
+
+
+func _release_cue() -> void:
+	# Physics resumes exactly where the animation ended: same position, same rotation,
+	# zero velocity. Gravity alone takes it from here.
+	if _cue_body != null and is_instance_valid(_cue_body):
+		# Order matters: a frozen body takes its transform from the animation but the
+		# physics server keeps the spawn transform, so unfreezing first and then
+		# placing it is what actually puts it on the ramp instead of dropping it back
+		# where it was born.
+		_cue_body.freeze = false
+		_cue_body.global_position = _cue_to
+		_cue_body.quaternion = _cue_to_q
+		_cue_body.linear_velocity = Vector3.ZERO
+		_cue_body.angular_velocity = Vector3.ZERO
+	if _cue_vis != null and is_instance_valid(_cue_vis):
+		_cue_vis.scale = _cue_vis_base
+	_cue_body = null
+	_cue_vis = null
+	var rec: Dictionary = _cue_rec
+	_cue_rec = {}
+	if not rec.is_empty():
+		rec["done"] = false
+		rec["age"] = 0.0
+		rec["still"] = 0.0
+		var tag: Label3D = rec.get("tag", null)
+		if tag != null:
+			tag.visible = true
+	_state = "run"
+	_spawn_cpus()
+	_update_hud()
+
+
+func _spawn_cpus() -> void:
+	# A human who joins takes a CPU's place on the line-up instead of racing beside an
+	# extra bot: the field stays four wide.
+	for i in AI_COUNT - _remote_count():
+		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
+		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, _start_point(int([0, 2, 3][mini(i, 2)])))
+		_racers.append(rec)
 
 
 func _input(event: InputEvent) -> void:
@@ -1267,12 +1416,7 @@ func _drop_all() -> void:
 		_pip_on = true
 		_build_pip()
 
-	# A human who joins takes a CPU's place on the line-up instead of racing beside an
-	# extra bot: the field stays four wide.
-	for i in AI_COUNT - _remote_count():
-		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
-		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, _start_point(int([0, 2, 3][mini(i, 2)])))
-		_racers.append(rec)
+	_spawn_cpus()
 	_update_hud()
 
 
@@ -1345,6 +1489,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	body.linear_velocity = Vector3(0.0, 0.0, THROW_SPEED)
 
 	var visual: Node3D = _make_item_visual(id)
+	visual.name = "Visual"
 	body.add_child(visual)
 	var box: AABB = _walk_aabb(visual, Transform3D.IDENTITY)
 	var tag_lift: float = maxf(box.size.y * 0.5, 0.5) + 0.95
@@ -1633,7 +1778,9 @@ func _process(delta: float) -> void:
 	if input_sync != null:
 		input_sync.aiming = false
 
-	if _state == "run":
+	if _state == "cue":
+		_tick_cue(delta)
+	elif _state == "run":
 		_track_rollers(delta)
 		# Rebuilding five labels sixty times a second is what made four rollers feel
 		# heavy on a phone; the numbers only need to move a few times a second.
