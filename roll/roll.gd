@@ -125,6 +125,14 @@ var _cue_from_q: Quaternion = Quaternion.IDENTITY
 var _cue_to_q: Quaternion = Quaternion.IDENTITY
 var _cue_rec: Dictionary = {}
 var _swipe: float = 0.0
+# Holding the prop before the drop: yaw spins it on the spot, pitch tips it forward, so
+# a box can start on an edge and a drum can start on its rim. The angle is what the body
+# is released with, not a decoration.
+var _aim_yaw: float = 0.0
+var _aim_pitch: float = 0.0
+var _aim_touch: bool = false
+var _aim_move: float = 0.0
+var _ai_angles: Array = []
 var _round_items: Array = []
 const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
@@ -827,7 +835,7 @@ func _update_cards() -> void:
 	# glides from one model to the next instead of jumping.
 	if _shelf_root == null:
 		return
-	var picking: bool = _state == "select"
+	var picking: bool = _state == "select" or _state == "aim"
 	var n: int = maxi(1, _round_items.size())
 	# The row is bent into a U whose two arms reach *forward*, into the course, the way
 	# the player is looking - not up into the sky. The pick sits in the valley, nearest
@@ -848,7 +856,7 @@ func _update_cards() -> void:
 		if holder == null:
 			continue
 		var slot: int = _round_items.find(str(kind))
-		holder.visible = picking and slot >= 0
+		holder.visible = picking and slot >= 0 and (_state != "aim" or slot == _armed)
 		if not holder.visible:
 			continue
 		var d: float = 0.0
@@ -862,6 +870,10 @@ func _update_cards() -> void:
 		# World +x reads as screen left from this camera, so the sine is negated: a
 		# positive d lands on the right of the screen, which is what the arrow means.
 		var base: Vector3 = centre + Vector3(-radius * sin(ang), rise * d * d, depth * d * d)
+		if _state == "aim" and slot == _armed:
+			# Held up in front of the face, not parked on the shelf: this is the thing
+			# you are about to let go of, and it has to be the biggest object on screen.
+			base = Vector3(0.62, TOP_Y + 2.28, -0.95)
 		holder.set_meta(&"base_pos", base)
 		# One eased scalar drives everything: size, the step forward out of the row and
 		# the label colour. So the pick reads as a single gesture travelling along the row.
@@ -881,13 +893,13 @@ func _update_cards() -> void:
 		# bar skewered through the model. Emphasis on the model itself marks the pick.
 		_marker.visible = false
 	if _arrow_l != null:
-		_arrow_l.visible = picking
+		_arrow_l.visible = _state == "select"
 	if _arrow_r != null:
-		_arrow_r.visible = picking
+		_arrow_r.visible = _state == "select"
 
 
 func _tick_cards(delta: float) -> void:
-	if _shelf_root == null or _state != "select":
+	if _shelf_root == null or not (_state == "select" or _state == "aim"):
 		return
 	# Exponential ease towards the target: fast enough to answer the press, slow enough
 	# to watch. Everything is driven by the same constant so the movement reads as one
@@ -906,7 +918,12 @@ func _tick_cards(delta: float) -> void:
 		holder.position = holder.position.lerp(base + Vector3(0.0, 0.10, 0.42) * lift, k)
 		var sc: float = 1.0 + 0.34 * lift
 		holder.scale = Vector3.ONE * sc
-		if cam != null:
+		var held: bool = _state == "aim" and str(kind) == _armed_kind()
+		if held:
+			# WYSIWYG: the model in the hand stands at exactly the angle the body will
+			# be released with, so nothing changes at the moment of release.
+			holder.rotation = Vector3(deg_to_rad(_aim_pitch), deg_to_rad(_aim_yaw), 0.0)
+		elif cam != null:
 			var to_cam: Vector3 = cam.global_position - holder.position
 			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
 		_set_highlight(holder, lift)
@@ -1254,12 +1271,62 @@ func _build_hud() -> void:
 
 # --- round flow ----------------------------------------------------------
 
+func _opponent_tags(on: bool) -> void:
+	# While the prop is in your hand it sits right in front of the middle bot, and three
+	# floating name plates through your object read as a bug. The bots' picks stay listed
+	# on the board and come back the instant the prop is released.
+	for i in AI_COUNT:
+		var holder: Node3D = get_node_or_null("Opponent%d" % (i + 1)) as Node3D
+		if holder == null:
+			continue
+		var tag: Label3D = holder.get_node_or_null("Pick") as Label3D
+		if tag != null:
+			tag.visible = on
+
+
+func _aim_quat() -> Quaternion:
+	var b: Basis = Basis.from_euler(Vector3(deg_to_rad(_aim_pitch), deg_to_rad(_aim_yaw), 0.0))
+	return b.get_rotation_quaternion()
+
+
+func _aim_spin(rel: Vector2) -> void:
+	# Drag right spins it clockwise, drag up tips it away - the same hand feel as
+# grabbing the thing and turning it.
+	_aim_yaw = fposmod(_aim_yaw - rel.x * 0.55, 360.0)
+	_aim_pitch = clampf(_aim_pitch - rel.y * 0.42, -72.0, 72.0)
+	_aim_move += absf(rel.x) + absf(rel.y)
+
+
+func _enter_aim() -> void:
+	# Second step of the pick: the prop is now in your hand, not on the shelf.
+	_state = "aim"
+	_aim_touch = false
+	_aim_move = 0.0
+	if _arrow_l != null:
+		_arrow_l.visible = false
+	if _arrow_r != null:
+		_arrow_r.visible = false
+	_opponent_tags(false)
+	if _hint_label != null:
+		_hint_label.text = "DRAG TO SPIN IT  ·  TAP TO ROLL"
+	_update_cards()
+	_update_hud()
+
+
 func _start_round() -> void:
 	_round += 1
 	_state = "select"
 	_rotate_items()
 	_armed = 0
 	_swipe = 0.0
+	_aim_yaw = 0.0
+	_aim_pitch = 0.0
+	_aim_touch = false
+	_aim_move = 0.0
+	if _arrow_l != null:
+		_arrow_l.visible = true
+	if _arrow_r != null:
+		_arrow_r.visible = true
 	_end_delay = 0.0
 	_racers.clear()
 	_pov_rec = {}
@@ -1271,8 +1338,12 @@ func _start_round() -> void:
 	_remote.clear()
 	# Opponents pick before the drop, so the player can read the field and answer it.
 	_ai_picks = []
+	_ai_angles = []
 	for i in AI_COUNT:
 		_ai_picks.append(_ai_pick(_ai_picks))
+		# Each bot commits to an angle too, so the field is readable before the drop:
+		# a drum on its side is a very different race from a drum stood on its end.
+		_ai_angles.append(Vector2(randf_range(0.0, 360.0), randf_range(-40.0, 40.0)))
 	for i in _ai_picks.size():
 		_tag_opponent(i, str(_ai_picks[i]))
 	_place_marker()
@@ -1318,8 +1389,7 @@ func _pick_item_at(pos: Vector2) -> void:
 	# Tap the armed model to send it down; tapping a different one only moves the
 	# selection, so a stray finger never launches something by accident.
 	if best == _armed:
-		_update_hud()
-		_launch()
+		_enter_aim()
 		return
 	_armed = best
 	_update_cards()
@@ -1330,10 +1400,11 @@ func _launch() -> void:
 	# Tap the armed prop and it *travels* to the chute: the same body the race will use
 	# is built where the model stands, held frozen, and eased onto the ramp. Nothing is
 	# teleported, and the drop does not begin until the prop has arrived.
-	if _state != "select":
+	if not (_state == "select" or _state == "aim"):
 		return
 	_state = "cue"
 	_cue_t = 0.0
+	_opponent_tags(true)
 	if _hint_label != null:
 		_hint_label.text = ""
 	var kind: String = _armed_kind()
@@ -1352,7 +1423,7 @@ func _launch() -> void:
 	var rec: Dictionary = _add_racer("YOU", kind, _cue_from)
 	var body: RigidBody3D = rec["body"]
 	body.global_position = _cue_from
-	_cue_to_q = body.quaternion
+	_cue_to_q = _cue_from_q
 	body.quaternion = _cue_from_q
 	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
 	body.freeze = true
@@ -1434,11 +1505,24 @@ func _spawn_cpus() -> void:
 	for i in AI_COUNT - _remote_count():
 		var pick: String = str(_ai_picks[i]) if i < _ai_picks.size() else _ai_pick([])
 		var rec: Dictionary = _add_racer("CPU %d" % (i + 1), pick, _start_point(int([0, 2, 3][mini(i, 2)])))
+		var a: Vector2 = _ai_angles[i] if i < _ai_angles.size() else Vector2.ZERO
+		var body: RigidBody3D = rec["body"]
+		body.quaternion = Basis.from_euler(Vector3(deg_to_rad(a.y), deg_to_rad(a.x), 0.0)).get_rotation_quaternion()
 		_racers.append(rec)
 
 
 func _input(event: InputEvent) -> void:
-	# One gesture: touch a card, the prop goes. No lift, no drag, no aim, no swipe.
+	# Two gestures: a drag while holding spins the prop, a tap while holding rolls it.
+	# Which one it was is decided on release by how far the finger travelled, so a shaky
+	# thumb never launches something it was only trying to turn.
+	if event is InputEventScreenDrag:
+		if _state == "aim":
+			_aim_spin(event.relative)
+		return
+	if event is InputEventMouseMotion:
+		if _state == "aim" and _aim_touch:
+			_aim_spin(event.relative)
+		return
 	var at: Vector2 = Vector2.ZERO
 	var down: bool = false
 	if event is InputEventScreenTouch:
@@ -1448,6 +1532,17 @@ func _input(event: InputEvent) -> void:
 		at = event.position
 		down = event.pressed
 	else:
+		return
+	if _state == "aim":
+		if down:
+			_aim_touch = true
+			_aim_move = 0.0
+		else:
+			_aim_touch = false
+			if _aim_move < 16.0:
+				_launch()
+			else:
+				_update_hud()
 		return
 	if not down or _state != "select":
 		return
@@ -1494,6 +1589,23 @@ func _tag_opponent(index: int, kind: String) -> void:
 	var holder: Node3D = get_node_or_null("Opponent%d" % (index + 1)) as Node3D
 	if holder == null:
 		return
+	var ang: Vector2 = _ai_angles[index] if index < _ai_angles.size() else Vector2.ZERO
+	# The pick itself, held above the bot: an opponent's choice is worth reading before
+	# the drop, not just its name. Same normalised visual the shelf uses, same angle the
+	# body will be released with.
+	var pit: Node3D = holder.get_node_or_null("PickModel") as Node3D
+	if pit == null:
+		pit = Node3D.new()
+		pit.name = "PickModel"
+		pit.scale = Vector3(0.46, 0.46, 0.46)
+		holder.add_child(pit)
+	for c in pit.get_children():
+		c.queue_free()
+	pit.position = Vector3(0, 2.30, 0.10)
+	var visual: Node3D = _make_item_visual(kind)
+	visual.rotation = Vector3(deg_to_rad(ang.y), deg_to_rad(ang.x), 0.0)
+	pit.add_child(visual)
+
 	var tag: Label3D = holder.get_node_or_null("Pick") as Label3D
 	if tag == null:
 		tag = Label3D.new()
@@ -1501,9 +1613,10 @@ func _tag_opponent(index: int, kind: String) -> void:
 		tag.font_size = 30
 		tag.pixel_size = 0.0024
 		tag.modulate = Color(0.55, 0.95, 0.85)
-		tag.position = Vector3(0, 1.30, 0)
+		tag.position = Vector3(0, 1.16, 0)
 		holder.add_child(tag)
-	tag.text = _item_label(kind)
+	tag.text = "%s  %d°" % [_item_label(kind), int(round(ang.x))]
+	tag.visible = _state != "aim"
 
 
 func _ai_pick(taken: Array) -> String:
@@ -1944,14 +2057,18 @@ func _update_hud() -> void:
 	var kind: String = _armed_kind()
 	if _state == "select":
 		_armed_label.text = "TAP A PROP TO ROLL"
+	elif _state == "aim":
+		_armed_label.text = "%s   %d°   ·   TAP TO ROLL" % [_item_label(kind), int(round(_aim_yaw))]
 	else:
 		_armed_label.text = ""
 
 	var rows: Array = []
-	if _state == "select":
-		rows.append("> YOU   %s   --" % _item_label(kind))
+	if _state == "select" or _state == "aim":
+		var ang: String = "%d°" % int(round(_aim_yaw)) if _state == "aim" else "--"
+		rows.append("> YOU   %s   %s" % [_item_label(kind), ang])
 		for i in _ai_picks.size():
-			rows.append("  CPU %d   %s   --" % [i + 1, _item_label(str(_ai_picks[i]))])
+			var a: Vector2 = _ai_angles[i] if i < _ai_angles.size() else Vector2.ZERO
+			rows.append("  CPU %d   %s   %d°" % [i + 1, _item_label(str(_ai_picks[i])), int(round(a.x))])
 	else:
 		for rec in _racers:
 			var label: String = _item_label(str(rec["id"]))
