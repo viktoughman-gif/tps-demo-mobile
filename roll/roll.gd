@@ -183,7 +183,10 @@ func _ready() -> void:
 	var touch: Node = get_node_or_null("/root/TouchControls")
 	if touch != null:
 		touch.set(&"roll_ui", true)
-		tree_exiting.connect(func(): touch.set(&"roll_ui", false))
+		touch.set(&"ui_claim", Callable(self, "_ui_claim"))
+		tree_exiting.connect(func():
+			touch.set(&"roll_ui", false)
+			touch.set(&"ui_claim", Callable()))
 	Settings.apply_graphics_settings(get_window(), _build_environment(), self)
 	_build_lights()
 	_build_track()
@@ -1258,9 +1261,21 @@ func _make_button(root: Control, nm: String, text: String, width: float, height:
 	return panel
 
 
+func _button_at(pos: Vector2) -> String:
+	# Pure hit test: the same rects the actions use, without firing anything. The touch
+	# layer asks this before it decides a press is movement.
+	for pair in [[_btn_lock, "lock"], [_btn_edit, "edit"], [_btn_roll, "roll"]]:
+		var panel: Panel = pair[0]
+		if panel == null or not panel.visible:
+			continue
+		if panel.get_global_rect().grow(12.0).has_point(pos):
+			return str(pair[1])
+	return ""
+
+
 func _button_hit(pos: Vector2) -> bool:
 	# Two explicit steps instead of one guess: lock the angle, then send it. A finger
-# lifted after turning the prop must never be mistaken for "go".
+	# lifted after turning the prop must never be mistaken for "go".
 	for pair in [[_btn_lock, "lock"], [_btn_edit, "edit"], [_btn_roll, "roll"]]:
 		var panel: Panel = pair[0]
 		if panel == null or not panel.visible:
@@ -1311,6 +1326,25 @@ func _cycle_step(dir: int) -> bool:
 	_update_cards()
 	_update_hud()
 	return true
+
+
+func _arrow_at(pos: Vector2) -> int:
+	# Which arrow the point sits on, without stepping anything.
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return 0
+	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
+		var node: Sprite3D = pair[0]
+		if node == null or not node.visible:
+			continue
+		var c3: Vector3 = node.global_position
+		if cam.is_position_behind(c3):
+			continue
+		var c: Vector2 = cam.unproject_position(c3)
+		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
+		if c.distance_to(pos) < hit_r:
+			return int(pair[1])
+	return 0
 
 
 func _arrow_hit(pos: Vector2) -> bool:
@@ -1607,6 +1641,21 @@ func _armed_kind() -> String:
 	if _round_items.is_empty():
 		return str(ITEMS[0])
 	return str(_round_items[clampi(_armed, 0, _round_items.size() - 1)])
+
+
+func _ui_claim(pos: Vector2) -> bool:
+	# The row's own controls answer first. A press that lands on an arrow, on a prop or
+	# on the angle buttons belongs to them - the movement stick must not appear under
+	# that thumb, or the player sees a joystick jump to wherever they tapped.
+	if _state == "select":
+		if _arrow_at(pos) != 0:
+			return true
+		if _item_screen_hit(pos) >= 0:
+			return true
+	elif _state == "aim":
+		if _button_at(pos) != "":
+			return true
+	return false
 
 
 func _ui_swallows(pos: Vector2) -> bool:

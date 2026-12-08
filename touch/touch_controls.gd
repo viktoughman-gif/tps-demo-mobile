@@ -13,6 +13,13 @@ var _look_touch: int = -1
 var _button_touches: Dictionary = {}
 var _finger_pos: Dictionary = {}
 var _stick_center: Vector2 = Vector2.ZERO
+# The pad fades in where the thumb landed and fades out where it was lifted. Popping
+# an opaque ring onto the finger read as a glitch, not as a control appearing.
+var _stick_vis: float = 0.0
+# A press that belongs to the level's own UI (props, arrows, angle buttons) never
+# becomes movement: nothing worse than a joystick materialising under a tap that was
+# aimed at a card.
+var ui_claim: Callable = Callable()
 var _stick_vec: Vector2 = Vector2.ZERO
 var _hint_time: float = 4.0
 
@@ -95,6 +102,11 @@ func _process(delta: float) -> void:
 	if _aim_on and (not _key_active("aim") or roll_ui):
 		_aim_on = false
 		Input.action_release(&"aim")
+	# 0.11 s in, 0.16 s out: fast enough to feel like it is already there, slow enough
+	# that the eye registers a fade instead of a jump cut.
+	var want_vis: float = 1.0 if _stick_touch != -1 else 0.0
+	var vis_k: float = 9.0 if want_vis > _stick_vis else 6.0
+	_stick_vis = move_toward(_stick_vis, want_vis, vis_k * delta)
 	if _hint_time > 0.0:
 		_hint_time -= delta
 	if _draw_node:
@@ -237,6 +249,9 @@ func _touch_down(index: int, pos: Vector2) -> void:
 				_look_touch = index
 			return
 
+	if _claims(pos):
+		return
+
 	if _in_move_zone(pos, size):
 		if _stick_touch == -1:
 			_stick_touch = index
@@ -246,6 +261,12 @@ func _touch_down(index: int, pos: Vector2) -> void:
 	elif _look_touch == -1:
 		_look_touch = index
 		_hint_time = 0.0
+
+
+func _claims(pos: Vector2) -> bool:
+	if not ui_claim.is_valid():
+		return false
+	return bool(ui_claim.call(pos))
 
 
 func _aim_down() -> bool:
@@ -435,10 +456,12 @@ func _on_draw() -> void:
 	var view_w: float = font.get_string_size(view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font).x
 	_draw_node.draw_string(font, _view.position + Vector2((_view.size.x - view_w) * 0.5, _view.size.y * 0.5 + view_font * 0.36), view_label, HORIZONTAL_ALIGNMENT_LEFT, -1, view_font, Color(1, 1, 1, 0.9))
 
-	if _stick_touch != -1:
-		_draw_node.draw_circle(_stick_center, 150.0 * s, Color(1, 1, 1, 0.10))
-		_draw_node.draw_arc(_stick_center, 150.0 * s, 0.0, TAU, 64, Color(1, 1, 1, 0.45), 3.0 * s, true)
-		_draw_node.draw_circle(_stick_center + _stick_vec * 150.0 * s, 62.0 * s, Color(1, 1, 1, 0.55))
+	if _stick_vis > 0.02:
+		var grow: float = 0.86 + 0.14 * _stick_vis
+		var base_r: float = 150.0 * s * grow
+		_draw_node.draw_circle(_stick_center, base_r, Color(1, 1, 1, 0.10 * _stick_vis))
+		_draw_node.draw_arc(_stick_center, base_r, 0.0, TAU, 64, Color(1, 1, 1, 0.45 * _stick_vis), 3.0 * s, true)
+		_draw_node.draw_circle(_stick_center + _stick_vec * base_r, 62.0 * s * grow, Color(1, 1, 1, 0.55 * _stick_vis))
 	else:
 		var hint_pos := Vector2(150.0 * s, size.y - 170.0 * s)
 		_draw_node.draw_arc(hint_pos, 120.0 * s, 0.0, TAU, 48, Color(1, 1, 1, 0.16), 3.0 * s, true)
