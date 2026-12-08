@@ -75,14 +75,14 @@ const MODEL_SPAN: float = 1.05
 # mass, friction, bounce, damping. Damping is the "how far does it go" dial now that
 # gravity is the only engine; friction decides whether a boxy thing gets going at all.
 const TUNING: Dictionary = {
-	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.72, "damping": 0.0},
-	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.66, "damping": 0.03},
-	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.72, "damping": 0.02},
-	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.68, "damping": 0.04},
-	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.66, "damping": 0.02},
-	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.66, "damping": 0.02},
-	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.62, "damping": 0.02},
-	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.66, "damping": 0.03}
+	"sphere": {"mass": 1.5, "friction": 0.42, "bounce": 0.95, "damping": 0.0},
+	"torus": {"mass": 1.1, "friction": 0.22, "bounce": 0.92, "damping": 0.03},
+	"barrel": {"mass": 2.4, "friction": 0.28, "bounce": 0.95, "damping": 0.02},
+	"gastank": {"mass": 1.9, "friction": 0.20, "bounce": 0.92, "damping": 0.04},
+	"cargo": {"mass": 2.2, "friction": 0.16, "bounce": 0.92, "damping": 0.02},
+	"crate": {"mass": 1.6, "friction": 0.16, "bounce": 0.92, "damping": 0.02},
+	"container": {"mass": 3.0, "friction": 0.13, "bounce": 0.88, "damping": 0.02},
+	"trolley": {"mass": 2.4, "friction": 0.18, "bounce": 0.92, "damping": 0.03}
 }
 
 var player: CharacterBody3D = null
@@ -212,23 +212,29 @@ func _track_material(color: Color, rough: float) -> StandardMaterial3D:
 	return material
 
 
+func _track_mat() -> PhysicsMaterial:
+	# One material, shared by every slab, the arc deck and the walls, built on first use.
+	# It used to be rebuilt per slab and then zeroed, and the arc deck - the one surface
+	# everything actually rolls on - was built before any slab existed, so it fell back
+	# to a default material with no bounce at all. A dead deck is the other half of
+	# "why doesn't it bounce": however elastic the prop was, the floor answered with
+	# nothing and it stuck exactly where it landed. Godot multiplies both restitutions,
+	# so 0.95 against 0.88-0.95 props lands at an effective 0.84-0.90.
+	if _track_physics == null:
+		_track_physics = PhysicsMaterial.new()
+		# 0.08 deck friction is ice: a sphere slid down the ramp without ever turning,
+		# which reads as a fake roll. Grip is what makes the slope's height, not the
+		# lack of friction, decide how far a prop travels.
+		_track_physics.friction = 0.48
+		_track_physics.bounce = 0.95
+	return _track_physics
+
+
 func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> StaticBody3D:
 	var body: StaticBody3D = StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
-	# Godot's default surface friction is 1.0, which brakes anything that lands on it;
-	# the track is ice on purpose, only the props' own tuning decides the distance.
-	if _track_physics == null:
-		_track_physics = PhysicsMaterial.new()
-		# A 0.08 deck is ice: a sphere slid down the ramp without ever turning, which
-	# reads as a fake roll. Real rolling needs grip; the slope's height is now the
-	# thing that decides distance, not the lack of friction.
-	_track_physics.friction = 0.48
-	# Dead surfaces were the other half of "why doesn't it bounce": the deck had bounce
-	# 0, so every landing was a flat slap no matter what the prop's own elasticity was.
-	_track_physics.bounce = 0.88
-	_track_physics.bounce = 0.0
-	body.physics_material_override = _track_physics
+	body.physics_material_override = _track_mat()
 	body.position = at
 	body.rotation = rot
 
@@ -356,7 +362,7 @@ func _build_arc_deck(r: float) -> void:
 	var body: StaticBody3D = StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
-	body.physics_material_override = _track_physics if _track_physics != null else PhysicsMaterial.new()
+	body.physics_material_override = _track_mat()
 	# Solid wedges, not one two-sided surface. A concave triangle surface has no
 	# thickness: a prop arriving at 25 m/s crossed it between two frames and kept going
 	# through the floor. Twenty closed wedges are cheap and cannot be tunnelled.
@@ -449,7 +455,7 @@ func _build_side_wall(side: float) -> void:
 	var body: StaticBody3D = StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
-	body.physics_material_override = _track_physics
+	body.physics_material_override = _track_mat()
 	# One closed box for the whole side, straight and taller than any bounce. A concave
 	# triangle strip is a zero-volume surface: at 20 m/s a prop passed through it and
 	# ended up off the course, and the solver has to guess which side it is on.
@@ -800,6 +806,11 @@ func _update_cards() -> void:
 	var radius: float = 5.0
 	var spread: float = 0.28
 	var centre: Vector3 = Vector3(0.0, TOP_Y + 2.40, -4.3)
+	# Each prop is placed by its distance from the armed one, not by its index. The
+	# armed prop is therefore always in the same slot - dead centre - and it is the row
+	# that slides when the pick changes, like a loop of objects running past a fixed
+	# window. That reads as a carousel instead of a cursor hopping along a shelf.
+	var half: float = float(n) * 0.5
 	for kind in ITEMS:
 		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
 		if holder == null:
@@ -808,19 +819,30 @@ func _update_cards() -> void:
 		holder.visible = picking and slot >= 0
 		if not holder.visible:
 			continue
-		var d: float = float(slot) - float(n - 1) * 0.5
+		var d: float = 0.0
+		if slot >= 0:
+			d = float(slot - _armed)
+			if d > half:
+				d -= float(n)
+			elif d < -half:
+				d += float(n)
 		var ang: float = d * spread
-		# Negative sine puts slot 0 on the left of the screen. Seen from behind the
-		# player, world +x is screen right, so the row used to read backwards and the
-		# default pick landed on the far right.
+		# World +x reads as screen left from this camera, so the sine is negated: a
+		# positive d lands on the right of the screen, which is what the arrow means.
 		var base: Vector3 = centre + Vector3(-radius * sin(ang), 0.0, radius * cos(ang))
 		holder.set_meta(&"base_pos", base)
 		# One eased scalar drives everything: size, the step forward out of the row and
 		# the label colour. So the pick reads as a single gesture travelling along the row.
-		var want: float = 1.0 if slot == _armed else 0.0
+		var want: float = 1.0 if d == 0.0 else 0.0
 		holder.set_meta(&"want_lift", want)
 		if not holder.has_meta(&"lift"):
 			holder.set_meta(&"lift", want)
+		# An item that wrapped from one end of the loop to the other must not be seen
+		# travelling across the whole row: it reappears at the far end instead.
+		var d_prev: float = float(holder.get_meta(&"d_prev", d))
+		if absf(d_prev - d) > half:
+			holder.position = base
+		holder.set_meta(&"d_prev", d)
 	_tick_cards(0.0)
 	if _marker != null:
 		# The hoop lay in the horizontal plane, so from eye level it read as an orange
@@ -848,7 +870,8 @@ func _tick_cards(delta: float) -> void:
 		var want: float = float(holder.get_meta(&"want_lift", 0.0))
 		var lift: float = lerpf(float(holder.get_meta(&"lift", want)), want, k)
 		holder.set_meta(&"lift", lift)
-		holder.position = base + Vector3(0.0, 0.10, 0.42) * lift
+		# Position is eased too: the row slides past, it does not snap slot to slot.
+		holder.position = holder.position.lerp(base + Vector3(0.0, 0.10, 0.42) * lift, k)
 		var sc: float = 1.0 + 0.34 * lift
 		holder.scale = Vector3.ONE * sc
 		if cam != null:
@@ -1013,40 +1036,13 @@ func _make_arrow(text: String, dir: int, root: Control) -> Panel:
 
 
 func _cycle_step(dir: int) -> void:
-	# Move to the neighbour that is on that side of the screen, not to the next index.
-	# Index order said "right" while the row is viewed from behind and reads the other
-	# way round, so the arrows did the opposite of what they pointed at.
+	# The row is laid out by distance from the armed prop, so "next on the right" is
+	# simply the next index: the item one step over comes to the centre and everything
+	# else slides one slot the other way.
 	if _state != "select":
 		return
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null:
-		return
-	var cur_x: float = 0.0
-	var cur: Node3D = _shelf_root.get_node_or_null(_armed_kind()) as Node3D
-	if cur != null:
-		cur_x = cam.unproject_position(cur.global_position).x
-	var best: int = -1
-	var best_dx: float = 1.0e9
-	var edge: int = -1
-	# Nothing further that way: wrap to the far end of the row, which is the other side.
-	var edge_x: float = 1.0e9 if dir > 0 else -1.0e9
-	for slot in _round_items.size():
-		var h: Node3D = _shelf_root.get_node_or_null(str(_round_items[slot])) as Node3D
-		if h == null:
-			continue
-		var x: float = cam.unproject_position(h.global_position).x
-		var dx: float = (x - cur_x) * float(dir)
-		if dx > 0.5 and dx < best_dx:
-			best_dx = dx
-			best = slot
-		if (dir > 0 and x < edge_x) or (dir < 0 and x > edge_x):
-			edge_x = x
-			edge = slot
-	if best < 0:
-		best = edge
-	if best < 0 or best == _armed:
-		return
-	_armed = best
+	var n: int = maxi(1, _round_items.size())
+	_armed = (_armed + dir + n) % n
 	_update_cards()
 	_update_hud()
 
