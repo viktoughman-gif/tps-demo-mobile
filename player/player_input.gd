@@ -84,6 +84,10 @@ var _fp_fire_armed: bool = false
 var _fp_fire_request: bool = false
 # Roll-run mode: the gun is out of the picture, FIRE means "let the object go".
 var roll_mode: bool = false
+# Roll Run borrows the whole screen while the player is picking and turning a prop:
+# the drag that turns it is the same drag the look pad reads, so the pad is muted
+# until the prop is away. Nothing else in the controls changes.
+var look_locked: bool = false
 # Firing lives in its own module: the gun only works while the player stands in the
 # shooting zone, every other stage keeps it off.
 var shoot_unlocked: bool = true
@@ -258,7 +262,8 @@ func _process(delta: float) -> void:
 		var fov_target: float = FP_FOV - (10.0 if aiming else 0.0)
 		fpc.fov = lerpf(fpc.fov, fov_target, clampf(delta * 8.0, 0.0, 1.0))
 	if touch_camera_rotation != Vector2.ZERO:
-		rotate_camera(touch_camera_rotation * (0.75 if aiming else 1.0))
+		if not look_locked:
+			rotate_camera(touch_camera_rotation * (0.75 if aiming else 1.0))
 		touch_camera_rotation = Vector2.ZERO
 	var current_aim: bool = false
 

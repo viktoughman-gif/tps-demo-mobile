@@ -118,6 +118,10 @@ var _armed: int = 0
 # Hand-off from the picker to the track: the real prop, not a ghost copy, travels from
 # the row to the top of the chute before the physics takes over.
 const CUE_TIME: float = 0.62
+# A wrapped prop shrinks away at the end it leaves before it reappears at the other.
+const WRAP_OUT: float = 0.13
+# Finger travel that counts as one step of the circular row.
+const SWIPE_STEP: float = 46.0
 var _cue_t: float = 0.0
 var _cue_body: RigidBody3D = null
 var _cue_vis: Node3D = null
@@ -891,11 +895,10 @@ func _update_cards() -> void:
 		# travelling across the whole row: it reappears at the far end instead.
 		var d_prev: float = float(holder.get_meta(&"d_prev", d))
 		if absf(d_prev - d) > half:
-			# Wrapped from one end of the loop to the other: it used to teleport, which
-			# read as a hard cut. It now arrives small and grows into its slot, so the
-			# eye reads "it came round the far side" instead of "it popped".
-			holder.position = base
-			holder.set_meta(&"appear", 0.0)
+			# Wrapped from one end of the loop to the other. It used to teleport; now it
+			# shrinks away at the end it is leaving, then reappears small at the far end
+			# and grows in - both ends animated, or the departure still reads as a cut.
+			holder.set_meta(&"wrap_t", 0.0)
 		holder.set_meta(&"d_prev", d)
 	_tick_cards(0.0)
 	if _marker != null:
@@ -924,6 +927,21 @@ func _tick_cards(delta: float) -> void:
 		var want: float = float(holder.get_meta(&"want_lift", 0.0))
 		var lift: float = lerpf(float(holder.get_meta(&"lift", want)), want, k)
 		holder.set_meta(&"lift", lift)
+		var wt: float = float(holder.get_meta(&"wrap_t", -1.0))
+		if wt >= 0.0:
+			wt += delta
+			holder.set_meta(&"wrap_t", wt)
+			var out_u: float = clampf(wt / WRAP_OUT, 0.0, 1.0)
+			if out_u < 1.0:
+				holder.scale = Vector3.ONE * (1.0 + 0.34 * lift) * lerpf(1.0, 0.16, out_u)
+				var tag_out: Label3D = holder.get_node_or_null("Name") as Label3D
+				if tag_out != null:
+					tag_out.modulate.a = 1.0 - out_u
+				_set_highlight(holder, lift * (1.0 - out_u))
+				continue
+			holder.set_meta(&"wrap_t", -1.0)
+			holder.position = base
+			holder.set_meta(&"appear", 0.0)
 		var k2: float = 0.0 if delta <= 0.0 else (1.0 - exp(-9.5 * delta))
 		var grow: float = lerpf(float(holder.get_meta(&"appear", 1.0)), 1.0, k2)
 		holder.set_meta(&"appear", grow)
@@ -1189,9 +1207,10 @@ func _cycle_step(dir: int) -> void:
 	if _state != "select":
 		return
 	var n: int = maxi(1, _round_items.size())
-	# Pressing the right arrow has to move the row right, which means the prop on the
-	# left comes round into the window - so the index walks the other way.
-	_armed = (_armed - dir + n) % n
+	# The arrow is a question, not a scroll: "give me the one on the right". So the
+	# index steps the way the arrow points and the row slides the other way to make
+	# room, which is what a picked-up object looks like.
+	_armed = (_armed + dir + n) % n
 	_update_cards()
 	_update_hud()
 
@@ -1650,10 +1669,20 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenDrag:
 		if _state == "aim" and not _angle_locked:
 			_aim_spin(event.relative)
+		elif _state == "select":
+			_swipe += event.relative.x
+			if absf(_swipe) > SWIPE_STEP:
+				_cycle_step(-1 if _swipe > 0.0 else 1)
+				_swipe = 0.0
 		return
-	if event is InputEventMouseMotion:
-		if _state == "aim" and _aim_touch and not _angle_locked:
+	if event is InputEventMouseMotion and _aim_touch:
+		if _state == "aim" and not _angle_locked:
 			_aim_spin(event.relative)
+		elif _state == "select":
+			_swipe += event.relative.x
+			if absf(_swipe) > SWIPE_STEP:
+				_cycle_step(-1 if _swipe < 0.0 else 1)
+				_swipe = 0.0
 		return
 	var at: Vector2 = Vector2.ZERO
 	var down: bool = false
@@ -1665,6 +1694,8 @@ func _input(event: InputEvent) -> void:
 		down = event.pressed
 	else:
 		return
+	if _state == "select" and down:
+		_swipe = 0.0
 	if _state == "aim":
 		if down:
 			_aim_touch = true
@@ -2083,6 +2114,10 @@ func _process(delta: float) -> void:
 	_tick_cards(delta)
 	if input_sync != null:
 		input_sync.aiming = false
+		# Picking and turning are the same gesture as looking around: on a phone the
+		# right-hand look pad would eat every drag. The pad is dead until the prop is
+		# away, and comes back the moment the race starts.
+		input_sync.look_locked = _state == "select" or _state == "aim"
 
 	if _state == "cue":
 		_tick_cue(delta)
