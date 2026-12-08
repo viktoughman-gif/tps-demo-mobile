@@ -137,6 +137,7 @@ var _aim_pitch: float = 0.0
 var _aim_touch: bool = false
 var _aim_move: float = 0.0
 var _ai_angles: Array = []
+var _picks_revealed: bool = false
 var _round_items: Array = []
 const SET_SIZE: int = 5
 var _ring_cache: Dictionary = {}
@@ -953,10 +954,23 @@ func _tick_cards(delta: float) -> void:
 func _rotate_items() -> void:
 	# A different set every round: the basket used to hold the same eight props from
 	# round one to round five, so every round was the same question with the same answer.
-	_round_items = []
-	var shift: int = maxi(0, _round - 1) * 3
-	for k in SET_SIZE:
-		_round_items.append(str(ITEMS[(shift + k) % ITEMS.size()]))
+	# Five random props, not a sliding window over a fixed list: the old shift walked
+	# three places along the same eight items, so round two was round one plus two
+	# strangers, and by round four the player had memorised the answer.
+	var pool: Array = ITEMS.duplicate()
+	var tries: int = 0
+	var fresh: Array = []
+	while true:
+		pool.shuffle()
+		fresh = pool.slice(0, SET_SIZE)
+		tries += 1
+		var a: Array = fresh.duplicate()
+		var b: Array = _round_items.duplicate()
+		a.sort()
+		b.sort()
+		if tries > 8 or a != b:
+			break
+	_round_items = fresh.duplicate()
 	_apply_item_set()
 
 
@@ -1143,6 +1157,7 @@ func _button_hit(pos: Vector2) -> bool:
 			continue
 		if str(pair[1]) == "lock":
 			_angle_locked = true
+			_reveal_picks()
 			_show_aim_buttons()
 			_update_hud()
 		elif str(pair[1]) == "edit":
@@ -1174,7 +1189,9 @@ func _cycle_step(dir: int) -> void:
 	if _state != "select":
 		return
 	var n: int = maxi(1, _round_items.size())
-	_armed = (_armed + dir + n) % n
+	# Pressing the right arrow has to move the row right, which means the prop on the
+	# left comes round into the window - so the index walks the other way.
+	_armed = (_armed - dir + n) % n
 	_update_cards()
 	_update_hud()
 
@@ -1357,6 +1374,29 @@ func _build_hud() -> void:
 
 # --- round flow ----------------------------------------------------------
 
+func _refresh_picks() -> void:
+	# Nothing about the field is public until the player has committed: otherwise the
+	# bots' models are a cheat sheet and the round is decided before it starts.
+	var on: bool = _picks_revealed
+	if _state == "aim" and not _angle_locked:
+		on = false
+	for i in AI_COUNT:
+		var holder: Node3D = get_node_or_null("Opponent%d" % (i + 1)) as Node3D
+		if holder == null:
+			continue
+		var model: Node3D = holder.get_node_or_null("PickModel") as Node3D
+		if model != null:
+			model.visible = on
+		for c in holder.get_children():
+			if c is Label3D:
+				(c as Label3D).visible = on and _picks_revealed and not (_state == "aim" and not _angle_locked)
+
+
+func _reveal_picks() -> void:
+	_picks_revealed = true
+	_refresh_picks()
+
+
 func _opponent_tags(on: bool) -> void:
 	# While the prop is in your hand it sits right in front of the middle bot, and three
 	# floating name plates through your object read as a bug. The bots' picks stay listed
@@ -1425,6 +1465,7 @@ func _start_round() -> void:
 		child.queue_free()
 	_remote.clear()
 	# Opponents pick before the drop, so the player can read the field and answer it.
+	_picks_revealed = false
 	_ai_picks = []
 	_ai_angles = []
 	for i in AI_COUNT:
@@ -1434,6 +1475,7 @@ func _start_round() -> void:
 		_ai_angles.append(Vector2(randf_range(0.0, 360.0), randf_range(-40.0, 40.0)))
 	for i in _ai_picks.size():
 		_tag_opponent(i, str(_ai_picks[i]))
+	_refresh_picks()
 	_place_marker()
 	_update_cards()
 	if _hint_label != null:
@@ -1493,6 +1535,7 @@ func _launch() -> void:
 	_state = "cue"
 	_cue_t = 0.0
 	_show_aim_buttons()
+	_reveal_picks()
 	_opponent_tags(true)
 	if _hint_label != null:
 		_hint_label.text = ""
@@ -1702,7 +1745,8 @@ func _tag_opponent(index: int, kind: String) -> void:
 		tag.position = Vector3(0, 1.16, 0)
 		holder.add_child(tag)
 	tag.text = "%s  %d°" % [_item_label(kind), int(round(ang.x))]
-	tag.visible = _state != "aim"
+	tag.visible = false
+	_refresh_picks()
 
 
 func _ai_pick(taken: Array) -> String:
@@ -2153,6 +2197,9 @@ func _update_hud() -> void:
 		var ang: String = "%d°" % int(round(_aim_yaw)) if _state == "aim" else "--"
 		rows.append("> YOU   %s   %s" % [_item_label(kind), ang])
 		for i in _ai_picks.size():
+			if not _picks_revealed:
+				rows.append("  CPU %d   --" % (i + 1))
+				continue
 			var a: Vector2 = _ai_angles[i] if i < _ai_angles.size() else Vector2.ZERO
 			rows.append("  CPU %d   %s   %d°" % [i + 1, _item_label(str(_ai_picks[i])), int(round(a.x))])
 	else:
