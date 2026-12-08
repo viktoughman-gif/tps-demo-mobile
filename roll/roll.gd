@@ -714,9 +714,9 @@ func _apply_item_set() -> void:
 
 
 func _update_cards() -> void:
-	# A fixed arc of models, and the armed one is simply enlarged and ringed. The row
-	# does not slide: the < > buttons move the ring, which is one gesture instead of a
-	# scroll with no stopping point.
+	# Lays out the arc once per selection. The one that is armed is not snapped bigger
+	# here - _tick_cards() eases every model towards its size every frame, so the pick
+	# glides from one model to the next instead of jumping.
 	if _shelf_root == null:
 		return
 	var picking: bool = _state == "select"
@@ -734,16 +734,15 @@ func _update_cards() -> void:
 			continue
 		var d: float = float(slot) - float(n - 1) * 0.5
 		var ang: float = d * spread
-		holder.position = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
-		var emph: float = 1.30 if slot == _armed else 1.0
-		holder.scale = Vector3(emph, emph, emph)
-		var cam: Camera3D = get_viewport().get_camera_3d()
-		if cam != null:
-			var to_cam: Vector3 = cam.global_position - holder.position
-			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
-		var tag: Label3D = holder.get_node_or_null("Name") as Label3D
-		if tag != null:
-			tag.modulate = Color(1.0, 0.86, 0.42) if slot == _armed else Color(0.78, 0.84, 0.92)
+		var base: Vector3 = centre + Vector3(radius * sin(ang), 0.0, radius * cos(ang))
+		holder.set_meta(&"base_pos", base)
+		# One eased scalar drives everything: size, the step forward out of the row and
+		# the label colour. So the pick reads as a single gesture travelling along the row.
+		var want: float = 1.0 if slot == _armed else 0.0
+		holder.set_meta(&"want_lift", want)
+		if not holder.has_meta(&"lift"):
+			holder.set_meta(&"lift", want)
+	_tick_cards(0.0)
 	if _marker != null:
 		# The hoop lay in the horizontal plane, so from eye level it read as an orange
 		# bar skewered through the model. Emphasis on the model itself marks the pick.
@@ -752,6 +751,35 @@ func _update_cards() -> void:
 		_arrow_l.visible = picking
 	if _arrow_r != null:
 		_arrow_r.visible = picking
+
+
+func _tick_cards(delta: float) -> void:
+	if _shelf_root == null or _state != "select":
+		return
+	# Exponential ease towards the target: fast enough to answer the press, slow enough
+	# to watch. Everything is driven by the same constant so the movement reads as one
+	# gesture - position, size and label colour arrive together.
+	var k: float = 0.0 if delta <= 0.0 else (1.0 - exp(-11.0 * delta))
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	for kind in ITEMS:
+		var holder: Node3D = _shelf_root.get_node_or_null(str(kind)) as Node3D
+		if holder == null or not holder.visible:
+			continue
+		var base: Vector3 = holder.get_meta(&"base_pos", holder.position)
+		var want: float = float(holder.get_meta(&"want_lift", 0.0))
+		var lift: float = lerpf(float(holder.get_meta(&"lift", want)), want, k)
+		holder.set_meta(&"lift", lift)
+		holder.position = base + Vector3(0.0, 0.10, 0.42) * lift
+		var sc: float = 1.0 + 0.34 * lift
+		holder.scale = Vector3.ONE * sc
+		if cam != null:
+			var to_cam: Vector3 = cam.global_position - holder.position
+			holder.rotation = Vector3(0.0, atan2(to_cam.x, to_cam.z), 0.0)
+		var tag: Label3D = holder.get_node_or_null("Name") as Label3D
+		if tag != null:
+			var lit: Color = Color(1.0, 0.86, 0.42)
+			var dim: Color = Color(0.78, 0.84, 0.92)
+			tag.modulate = dim.lerp(lit, lift)
 
 
 func _rotate_items() -> void:
@@ -905,10 +933,40 @@ func _make_arrow(text: String, dir: int, root: Control) -> Panel:
 
 
 func _cycle_step(dir: int) -> void:
+	# Move to the neighbour that is on that side of the screen, not to the next index.
+	# Index order said "right" while the row is viewed from behind and reads the other
+	# way round, so the arrows did the opposite of what they pointed at.
 	if _state != "select":
 		return
-	var n: int = maxi(1, _round_items.size())
-	_armed = (_armed + dir + n) % n
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var cur_x: float = 0.0
+	var cur: Node3D = _shelf_root.get_node_or_null(_armed_kind()) as Node3D
+	if cur != null:
+		cur_x = cam.unproject_position(cur.global_position).x
+	var best: int = -1
+	var best_dx: float = 1.0e9
+	var edge: int = -1
+	# Nothing further that way: wrap to the far end of the row, which is the other side.
+	var edge_x: float = 1.0e9 if dir > 0 else -1.0e9
+	for slot in _round_items.size():
+		var h: Node3D = _shelf_root.get_node_or_null(str(_round_items[slot])) as Node3D
+		if h == null:
+			continue
+		var x: float = cam.unproject_position(h.global_position).x
+		var dx: float = (x - cur_x) * float(dir)
+		if dx > 0.5 and dx < best_dx:
+			best_dx = dx
+			best = slot
+		if (dir > 0 and x < edge_x) or (dir < 0 and x > edge_x):
+			edge_x = x
+			edge = slot
+	if best < 0:
+		best = edge
+	if best < 0 or best == _armed:
+		return
+	_armed = best
 	_update_cards()
 	_update_hud()
 
@@ -1571,6 +1629,7 @@ func _process(delta: float) -> void:
 	_tick_remote(delta)
 	_send_roll(delta)
 	_keep_on_map()
+	_tick_cards(delta)
 	if input_sync != null:
 		input_sync.aiming = false
 
