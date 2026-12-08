@@ -101,9 +101,9 @@ var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
-var _arrow_l: Sprite3D = null
-var _arrow_r: Sprite3D = null
-var _arrow_root: Node3D = null
+var _arrow_l: Sprite2D = null
+var _arrow_r: Sprite2D = null
+var _arrow_root: CanvasLayer = null
 # Tap feedback lives in the world too: the chevron itself kicks back instead of a
 # screen button flashing.
 var _pop_l: float = 0.0
@@ -1174,35 +1174,23 @@ func _row_axis() -> Vector3:
 func _build_world_arrows() -> void:
 	if _arrow_root != null:
 		return
-	_arrow_root = Node3D.new()
+	# These are 2D sprites pinned to the row's ends in screen space. As 3D quads they
+	# had to be turned to face the eye by hand every frame, and anything that got
+	# between the eye and them - the ramp, the walls - slid over the glyph and sawed
+	# it into a thin sliver. Screen sprites cannot be occluded, cannot be squashed by
+	# perspective, and stay exactly the same shape from every seat in the room.
+	_arrow_root = CanvasLayer.new()
 	_arrow_root.name = "RowArrows"
+	_arrow_root.layer = 30
 	add_child(_arrow_root)
 	var tex: ImageTexture = _arrow_texture()
 	for dir in [-1, 1]:
-		var spr: Sprite3D = Sprite3D.new()
+		var spr: Sprite2D = Sprite2D.new()
 		spr.name = "ArrowL" if dir < 0 else "ArrowR"
 		spr.texture = tex
-		# Billboard with a fixed pixel size is what Roblox's BillboardGui gives you:
-		# it always faces the eye, it does not shrink with distance, and it draws over
-		# the deck instead of vanishing behind it when you stand underneath the track.
-		# Not the engine's billboard: that keeps the sprite's own axes in screen space,
-		# so the arrow points "left of the screen" from every angle, even when you are
-		# standing under the deck and the row's left is somewhere else entirely. The
-		# facing is applied by hand below, together with a turn that follows the row's
-		# real axis.
-		spr.billboard = BaseMaterial3D.BILLBOARD_DISABLED
-		# fixed_size in this engine means "texture pixels = screen pixels", which blew
-		# the quad up into a full-screen sheet. The distance term is set by hand instead,
-		# recomputed every frame, which is the same result and behaves the same at any
-		# resolution.
-		spr.fixed_size = false
-		spr.no_depth_test = true
-		spr.render_priority = 10
-		spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
-		spr.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
-		spr.pixel_size = 0.02
-		if dir < 0:
-			spr.flip_h = true
+		spr.centered = true
+		spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		spr.flip_h = dir < 0
 		_arrow_root.add_child(spr)
 		if dir < 0:
 			_arrow_l = spr
@@ -1214,43 +1202,36 @@ func _tick_world_arrows(delta: float) -> void:
 	if _arrow_l == null or _arrow_r == null:
 		return
 	var live: bool = _state == "select"
-	_arrow_l.visible = live
-	_arrow_r.visible = live
 	_pop_l = maxf(0.0, _pop_l - delta * 3.4)
 	_pop_r = maxf(0.0, _pop_r - delta * 3.4)
-	if not live:
-		return
-	# A soft breathe so these read as live controls rather than paint on the wall, and
-	# the tap kick: the button grows under the finger instead of a screen flash.
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null:
-		return
-	var vp: Vector2 = get_viewport().get_visible_rect().size
-	var f: float = maxf(1.0, vp.y * 0.5 / tan(deg_to_rad(cam.fov * 0.5)))
+		live = false
+	# A soft breathe so these read as live controls rather than paint on the wall, and
+	# the tap kick: the arrow grows under the finger instead of a screen flash.
 	var beat: float = 1.0 + 0.05 * sin(Time.get_ticks_msec() / 900.0)
+	var ctr: Vector3 = _row_point(0.0)
+	var ctr_x: float = cam.unproject_position(ctr).x if not cam.is_position_behind(ctr) else 0.0
 	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
-		var spr: Sprite3D = pair[0]
+		var spr: Sprite2D = pair[0]
 		var dir: int = int(pair[1])
 		var pop: float = float(pair[2])
 		var pos: Vector3 = _arrow_point(dir)
-		spr.global_position = pos
-		var cb: Basis = cam.global_transform.basis.orthonormalized()
-		# The arrow owns a fixed frame: the row's own lateral axis in world space, taken
-		# from the row curve itself, never from where the camera happens to stand. The
-		# sprite stays flat to the screen and only mirrors left/right, so it is always a
-		# clean horizontal arrow. Rotating it by the projected offset made it shear into
-		# an L when seen from under the deck; a flipped glyph never distorts, and the
-		# side it points at is still the row's real side from this viewpoint.
-		var sx: float = _row_axis().dot(cb.x) * float(dir)
-		var turn: float = 0.0 if sx >= 0.0 else PI
-		# Keep ARROW_PX pixels wide at any distance: quad metres = wanted px * distance
-		# over focal length, and the texture is 128 texels across.
-		var dist: float = maxf(0.6, cam.global_position.distance_to(pos))
+		if not live or cam.is_position_behind(pos):
+			spr.visible = false
+			continue
+		spr.visible = true
+		# Fixed pixel size: the texture is 128 px across, so scaling it by px/128 gives
+		# exactly ARROW_PX on screen at any distance and any resolution.
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
-		spr.pixel_size = px * dist / (128.0 * f)
-		# Unit-scale basis: the size comes from pixel_size, so the quad keeps the same
-		# world width and the sprite keeps the same pixel width at any distance.
-		spr.global_transform = Transform3D(cb.rotated(Vector3(0.0, 0.0, 1.0), turn), pos)
+		spr.scale = Vector2.ONE * (px / 128.0)
+		spr.position = cam.unproject_position(pos)
+		# Each end points out of the row, read off the screen: whichever side of the row
+		# it sits on, it points that way. Tying the chevron to a fixed world side instead
+		# made them point at each other whenever the booth was approached from the far
+		# side, and made both of them point the same way from under the deck. A mirrored
+		# glyph still never shears, and now it can never lie about which way is out.
+		spr.flip_h = spr.position.x < ctr_x
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
@@ -1358,13 +1339,10 @@ func _arrow_at(pos: Vector2) -> int:
 	if cam == null:
 		return 0
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var node: Sprite3D = pair[0]
+		var node: Sprite2D = pair[0]
 		if node == null or not node.visible:
 			continue
-		var c3: Vector3 = node.global_position
-		if cam.is_position_behind(c3):
-			continue
-		var c: Vector2 = cam.unproject_position(c3)
+		var c: Vector2 = node.position
 		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
 		if c.distance_to(pos) < hit_r:
 			return int(pair[1])
@@ -1376,13 +1354,10 @@ func _arrow_hit(pos: Vector2) -> bool:
 	if cam == null:
 		return false
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var node: Sprite3D = pair[0]
+		var node: Sprite2D = pair[0]
 		if node == null or not node.visible:
 			continue
-		var c3: Vector3 = node.global_position
-		if cam.is_position_behind(c3):
-			continue
-		var c: Vector2 = cam.unproject_position(c3)
+		var c: Vector2 = node.position
 		# Constant on-screen size, so the touch target is constant too.
 		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
 		if c.distance_to(pos) < hit_r:

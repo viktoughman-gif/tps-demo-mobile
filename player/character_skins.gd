@@ -61,9 +61,9 @@ const STYLES: Dictionary = {
 const LIMBS: Array = [
 	["neck", "head.001", 0.060],
 	["upper_arm.L", "forearm.L", 0.060],
-	["forearm.L", "hand.L", 0.045, 1.15],
+	["forearm.L", "hand.L", 0.045],
 	["upper_arm.R", "forearm.R", 0.060],
-	["forearm.R", "hand.R", 0.045, 1.15],
+	["forearm.R", "hand.R", 0.045],
 	["thigh.L", "shin.L", 0.072],
 	["shin.L", "foot.L", 0.058],
 	["thigh.R", "shin.R", 0.072],
@@ -570,6 +570,9 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 		mi.transform = Transform3D(basis, delta * 0.5 + dir * over)
 		_attach(skel, a_name, mi)
 
+	_end_cap(skel, mat, "forearm.L", "hand.L", 0.068 * limb_scale, 0.205)
+	_end_cap(skel, mat, "forearm.R", "hand.R", 0.068 * limb_scale, 0.205)
+
 	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
 	var square: float = 0.02 if boxes else 0.46
 	_torso(skel, mat, body_w, square)
@@ -705,36 +708,36 @@ static func _attach(skel: Skeleton3D, bone: String, item: Node3D) -> void:
 
 
 static func _end_cap(skel: Skeleton3D, mat: StandardMaterial3D, from_bone: String, bone: String, radius: float, length: float) -> void:
-	# A capsule that runs on past the joint along the limb it belongs to.
+	# The hand: a fatter capsule that continues the forearm's own axis and stops at the
+	# far joint. It has to hang off the FOREARM, not off the hand bone - the hand bone in
+	# this rig carries its own scale and sits out at the fingertip, so anything parented
+	# to it lands off the axis at a random angle. Parenting to the forearm keeps the
+	# capsule exactly collinear with the arm, which is the only thing that reads as a hand.
 	var ia: int = skel.find_bone(from_bone)
 	var ib: int = skel.find_bone(bone)
 	if ia < 0 or ib < 0:
 		return
 	var ga: Transform3D = skel.get_bone_global_rest(ia)
 	var gb: Transform3D = skel.get_bone_global_rest(ib)
-	# Measured in the space of the bone the mesh is attached to. Reading it in the
-	# forearm's space and then parenting it to the hand put the stub a hand's length
-	# past the wrist, which is why the old hand floated.
-	var delta: Vector3 = gb.basis.inverse() * (ga.origin - gb.origin)
-	if delta.length() < 0.01:
+	var delta: Vector3 = ga.basis.inverse() * (gb.origin - ga.origin)
+	if delta.length() < 0.06:
 		return
 	var dir: Vector3 = delta.normalized()
 	var cap: CapsuleMesh = CapsuleMesh.new()
 	cap.radius = radius
 	cap.height = maxf(length, radius * 2.0)
-	cap.radial_segments = 12
-	cap.rings = 4
+	cap.radial_segments = 14
+	cap.rings = 6
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = cap
 	mi.material_override = mat
 	mi.set_meta(&"skin_dummy", true)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	var basis: Basis = Basis.IDENTITY
 	if absf(dir.dot(Vector3.UP)) < 0.999:
 		basis = Basis(Quaternion(Vector3.UP, dir))
-	# Pushed back up the limb so it melts into the forearm capsule instead of ending
-	# in its own bead: one continuous arm, wrist to fingertip.
-	mi.transform = Transform3D(basis, dir * 0.05)
-	_attach(skel, bone, mi)
+	mi.transform = Transform3D(basis, delta - dir * (length * 0.5))
+	_attach(skel, from_bone, mi)
 
 
 static func _sphere(skel: Skeleton3D, bone: String, at: Vector3, radius: float, mat: StandardMaterial3D) -> void:

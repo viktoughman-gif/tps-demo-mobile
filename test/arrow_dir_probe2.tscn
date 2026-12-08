@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://test/arrow_dir_probe2.gd" id="1"]
+
+[node name="ArrowDirProbe2" type="Node"]
+script = ExtResource("1")
