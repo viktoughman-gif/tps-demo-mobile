@@ -2107,8 +2107,6 @@ func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
 	if now - _haptic_at < 110:
 		return
 	_haptic_at = now
-	if not (OS.has_feature("web") or OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
-		return
 	var ms: int = clampi(int(remap(speed, 3.2, 24.0, 10.0, 60.0)), 10, 60)
 	var amp: float = clampf(remap(speed, 3.2, 24.0, 0.35, 1.0), 0.3, 1.0)
 	# A picture-shake as well: the web build cannot vibrate on an iPhone at all, and a
@@ -2118,15 +2116,32 @@ func _on_roll_hit(_other: Node, body: RigidBody3D) -> void:
 
 
 func _haptic(ms: int, amp: float) -> void:
-	# Input.vibrate_handheld is a no-op in the web export, so the browser goes straight
-	# to navigator.vibrate. Two facts of life about it: it takes milliseconds only
-	# (amplitude is ignored) and it needs the page to have been touched at least once;
-	# iOS Safari does not implement the Vibration API at all, so an iPhone can never
-	# buzz no matter what a site does.
+	# Three ways to say "something hit":
+	#   1. browser  -> navigator.vibrate. Android Chrome does it, iOS Safari has no
+	#      Vibration API at all, so an iPhone page can never buzz.
+	#   2. native   -> Input.vibrate_handheld. That covers Android and iOS builds (an
+	#      iOS app does have the motor even though the page does not) and the Android
+	#      / Windows tablets that expose a touch rumble.
+	#   3. pads     -> anybody with a controller connected gets real rumble, on any
+	#      desktop platform, because GameInput / XInput are what actually drive it.
+	var buzzed: bool = false
 	if OS.has_feature("web"):
+		# Speed, not strength: the Vibration API takes milliseconds and ignores
+		# amplitude. On a page that has not been touched yet this is a quiet no-op.
 		JavaScriptBridge.eval("(function(){try{if(navigator.vibrate){navigator.vibrate(%d);}}catch(e){}})()" % ms)
-		return
-	Input.vibrate_handheld(ms, amp)
+		buzzed = true
+	elif OS.has_feature("mobile") or DisplayServer.is_touchscreen_available():
+		Input.vibrate_handheld(ms, amp)
+		buzzed = true
+	# Controller rumble: Windows tablets and hybrids usually have one attached, and
+	# start_joy_vibration is the only haptic API that is actually portable.
+	for pad in Input.get_connected_joypads():
+		Input.start_joy_vibration(int(pad), amp * 0.55, amp, float(ms) / 1000.0)
+		buzzed = true
+	if not buzzed:
+		# Nothing on this machine can shake; the camera shake still fires, so the hit
+		# is never silent.
+		pass
 
 
 func _on_remote_roll(id: int, pos: Vector3, quat: Quaternion, vel: Vector3, kind: String) -> void:
