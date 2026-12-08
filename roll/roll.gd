@@ -1164,6 +1164,13 @@ func _row_point(d: float) -> Vector3:
 	return centre + Vector3(-4.2 * sin(ang), 0.06 * d * d, 0.92 * d * d)
 
 
+func _row_axis() -> Vector3:
+	# The row's own left-to-right direction, read off the curve in its local frame.
+	# Fixed to the table, not to the camera: the arrows consult it every frame so they
+	# still know which side they are on from any seat in the room, but they never tilt.
+	return (_row_point(0.35) - _row_point(-0.35)).normalized()
+
+
 func _build_world_arrows() -> void:
 	if _arrow_root != null:
 		return
@@ -1227,25 +1234,20 @@ func _tick_world_arrows(delta: float) -> void:
 		var pop: float = float(pair[2])
 		var pos: Vector3 = _arrow_point(dir)
 		spr.global_position = pos
-		# Which way "along the row" looks from here: the screen offset between the two
-		# outermost slots, not the 3D tangent. The tangent dives away into the depth of
-		# the fan and would tilt the arrow down the screen; what the eye reads as the
-		# row's left and right is the projected offset. Standing under the deck, that
-		# offset flips, and the arrow turns with it.
-		# Centre slot to the slot one step out on that side: that is the direction the
-		# row itself reads as running from where the eye is standing, and it uses the
-		# near slots instead of the deep ends of the fan, which project almost straight
-		# up and would tilt the arrow.
-		var sa: Vector2 = cam.unproject_position(_row_point(0.0))
-		var sb: Vector2 = cam.unproject_position(_row_point(float(dir) * 1.0))
-		var dv: Vector2 = sb - sa
-		var turn: float = atan2(-dv.y, dv.x) + (PI if dir < 0 else 0.0)
+		var cb: Basis = cam.global_transform.basis.orthonormalized()
+		# The arrow owns a fixed frame: the row's own lateral axis in world space, taken
+		# from the row curve itself, never from where the camera happens to stand. The
+		# sprite stays flat to the screen and only mirrors left/right, so it is always a
+		# clean horizontal arrow. Rotating it by the projected offset made it shear into
+		# an L when seen from under the deck; a flipped glyph never distorts, and the
+		# side it points at is still the row's real side from this viewpoint.
+		var sx: float = _row_axis().dot(cb.x) * float(dir)
+		var turn: float = 0.0 if sx >= 0.0 else PI
 		# Keep ARROW_PX pixels wide at any distance: quad metres = wanted px * distance
 		# over focal length, and the texture is 128 texels across.
 		var dist: float = maxf(0.6, cam.global_position.distance_to(pos))
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
 		spr.pixel_size = px * dist / (128.0 * f)
-		var cb: Basis = cam.global_transform.basis.orthonormalized()
 		# Unit-scale basis: the size comes from pixel_size, so the quad keeps the same
 		# world width and the sprite keeps the same pixel width at any distance.
 		spr.global_transform = Transform3D(cb.rotated(Vector3(0.0, 0.0, 1.0), turn), pos)

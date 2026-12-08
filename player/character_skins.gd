@@ -61,9 +61,9 @@ const STYLES: Dictionary = {
 const LIMBS: Array = [
 	["neck", "head.001", 0.060],
 	["upper_arm.L", "forearm.L", 0.060],
-	["forearm.L", "hand.L", 0.045],
+	["forearm.L", "hand.L", 0.045, 1.15],
 	["upper_arm.R", "forearm.R", 0.060],
-	["forearm.R", "hand.R", 0.045],
+	["forearm.R", "hand.R", 0.045, 1.15],
 	["thigh.L", "shin.L", 0.072],
 	["shin.L", "foot.L", 0.058],
 	["thigh.R", "shin.R", 0.072],
@@ -527,6 +527,11 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 		var a_name: String = str(entry[0])
 		var b_name: String = str(entry[1])
 		var radius: float = float(entry[2]) * limb_scale
+		# Extra length past the far joint, in radii: the hand is not a second
+		# object, it is this limb capsule running a little further and closing in
+		# a round fist. Anything parented separately to the hand bone inherited
+		# that bone's own scale and rotation and sheared off at a random angle.
+		var over: float = (float(entry[3]) if entry.size() > 3 else 0.0) * radius
 		var ia: int = skel.find_bone(a_name)
 		var ib: int = skel.find_bone(b_name)
 		if ia < 0 or ib < 0:
@@ -542,12 +547,15 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 		var mesh: Mesh = CapsuleMesh.new()
 		if boxes:
 			var bm: BoxMesh = BoxMesh.new()
-			bm.size = Vector3(radius * 1.8, seg_len + radius * 0.6, radius * 1.8)
+			bm.size = Vector3(radius * 1.8, seg_len + radius * 0.6 + over * 2.0, radius * 1.8)
 			mesh = bm
 		else:
 			var cap: CapsuleMesh = mesh as CapsuleMesh
 			cap.radius = radius
-			cap.height = maxf(seg_len, radius * 2.0)
+			# Growing the capsule by 2*over and pushing its centre out by over leaves
+			# the proximal end exactly on the joint it hangs from; only the far end
+			# reaches, so the limb never grows back into the torso.
+			cap.height = maxf(seg_len + over * 2.0, radius * 2.0)
 			cap.radial_segments = 14
 			cap.rings = 6
 		var mi: MeshInstance3D = MeshInstance3D.new()
@@ -559,7 +567,7 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 		var basis: Basis = Basis.IDENTITY
 		if absf(dir.dot(Vector3.UP)) < 0.999:
 			basis = Basis(Quaternion(Vector3.UP, dir))
-		mi.transform = Transform3D(basis, delta * 0.5)
+		mi.transform = Transform3D(basis, delta * 0.5 + dir * over)
 		_attach(skel, a_name, mi)
 
 	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
@@ -574,8 +582,6 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 	_sphere(skel, "head.001", Vector3(0.0, 0.070, 0.0), float(st["head"]) * 1.05, mat)
 	# Hands are the end of the forearm, not a ball parked in the air: a short capsule
 	# that continues the forearm's own axis, so the wrist reads as a joint on a limb.
-	_end_cap(skel, mat, "forearm.L", "hand.L", 0.052 * limb_scale, 0.190)
-	_end_cap(skel, mat, "forearm.R", "hand.R", 0.052 * limb_scale, 0.190)
 
 
 static func _collar(skel: Skeleton3D, mat: StandardMaterial3D, limb_scale: float) -> void:
