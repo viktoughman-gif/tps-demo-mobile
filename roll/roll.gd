@@ -40,14 +40,23 @@ const THROW_SPEED: float = 0.0
 # short radius that flattens it onto the run. A quarter-ellipse starting at a vertical
 # face meant every prop had to be dropped out of the sky onto a cliff - which is what
 # read as "it got smashed onto the floor" instead of "it came down the ramp".
-const SLOPE_END_Z: float = 14.0
-const CHUTE_A: float = 0.7853982
-const CHUTE_RAMP_END_Z: float = 11.44
-const CHUTE_BLEND_R: float = 3.62
-const CHUTE_JOIN_Y: float = 1.06
+const SLOPE_END_Z: float = 24.010
+# The chute is one arc now, not a straight ramp with a rounded toe: a circle of radius
+# ARC_R tangent to the flat run at the bottom and entered at 55 degrees under the lip.
+# A full quarter circle (90 degrees) was the first attempt and it does not work as a
+# ramp: its top is a vertical wall, so a prop leaving the lip separates from the surface
+# immediately and slams into the curve metres below - a fall, not a slide. 55 degrees is
+# steep enough to read as a pipe, shallow enough that the prop stays on the surface.
+#   R = TOP_Y / (1 - cos 55 deg) = 29.31;  foot at R * sin 55 = 24.01
+const ARC_R: float = 29.310
+const CHUTE_JOIN_Y: float = 0.0
 # Where a prop is set down: on the ramp itself, a hand's width below the bank edge.
-const START_Z: float = 0.55
-const START_CLEAR: float = 1.55
+# The line-up sits on the top of the arc, just under the lip. A shove off the flat bank
+# was tried and it does not work: leaving a 55 degree surface at 3 m/s throws the prop
+# clear of the ramp and it lands metres lower, which is the fall this chute exists to
+# avoid. Held just above the surface with no speed, it slides the whole curve instead.
+const START_Z: float = 0.90
+const START_CLEAR: float = 0.70
 const SLOPE_DROP: float = 12.5
 const RUN_END_Z: float = 62.0
 const HALF_W: float = 5.4
@@ -240,18 +249,28 @@ func _make_slab(size: Vector3, at: Vector3, rot: Vector3, color: Color) -> Stati
 
 
 func _surface_y(z: float) -> float:
-	# Height of the running surface: bank, straight ramp, blending radius, run.
+	# Height of the running surface: flat bank, one circular arc, flat run. There is no
+	# straight section at all - the arc starts at 80 degrees under the lip and flattens
+	# continuously until it is tangent to the floor, which is what a quarter pipe is.
 	if z <= SLOPE_START_Z:
 		return TOP_Y
 	if z >= SLOPE_END_Z:
-		return 0.0
-	# Straight 45-degree ramp off the top of the bank.
-	if z <= CHUTE_RAMP_END_Z:
-		return TOP_Y - (z - SLOPE_START_Z)
-	# A short radius that turns the ramp into the flat run, so nothing kinks.
-	var sin_th: float = 0.7071068 - (z - CHUTE_RAMP_END_Z) / CHUTE_BLEND_R
-	var th: float = asin(clampf(sin_th, -1.0, 1.0))
-	return CHUTE_JOIN_Y + CHUTE_BLEND_R * (0.7071068 - cos(th))
+		return CHUTE_JOIN_Y
+	var sin_th: float = clampf((SLOPE_END_Z - z) / ARC_R, 0.0, 1.0)
+	var cos_th: float = sqrt(maxf(0.0, 1.0 - sin_th * sin_th))
+	return CHUTE_JOIN_Y + ARC_R * (1.0 - cos_th)
+
+
+func _arc_z_samples(count: int) -> Array:
+	# Spacing along the arc, not along z: sampled by z the top of the chute is nearly
+	# vertical and consecutive slices are metres apart, so the mesh came out as a
+	# staircase. Equal steps of the angle are equal steps along the curve.
+	var out: Array = []
+	var th_top: float = asin(clampf((SLOPE_END_Z - SLOPE_START_Z) / ARC_R, 0.0, 1.0))
+	for i in count + 1:
+		var th: float = th_top * (1.0 - float(i) / float(count))
+		out.append(SLOPE_END_Z - ARC_R * sin(th))
+	return out
 
 
 func _build_track() -> void:
@@ -305,9 +324,10 @@ func _build_arc_deck(r: float) -> void:
 	# Starts at the back of the tilted table, not at 0: the platform slab now ends at
 	# TABLE_BACK_Z and everything from there down is this mesh, so there is no crack
 	# between the bank and the hill for the player to drop through.
-	var z_start: float = TABLE_BACK_Z
-	for i in steps + 1:
-		var z: float = z_start + (z_end - z_start) * float(i) / float(steps)
+	var zs: Array = _arc_z_samples(steps)
+	zs.append(z_end)
+	for i in zs.size():
+		var z: float = float(zs[i])
 		var y: float = _surface_y(z)
 		var left: Vector3 = Vector3(-HALF_W, y, z)
 		var right: Vector3 = Vector3(HALF_W, y, z)
@@ -337,12 +357,12 @@ func _build_arc_deck(r: float) -> void:
 	# Solid wedges, not one two-sided surface. A concave triangle surface has no
 	# thickness: a prop arriving at 25 m/s crossed it between two frames and kept going
 	# through the floor. Twenty closed wedges are cheap and cannot be tunnelled.
-	var wedges: int = 20
-	var from_z: float = TABLE_BACK_Z
-	var to_z: float = r + 0.8
+	var wedges: int = 24
+	var za_list: Array = _arc_z_samples(wedges)
+	za_list.append(r + 0.8)
 	for i in wedges:
-		var za: float = from_z + (to_z - from_z) * float(i) / float(wedges)
-		var zb: float = from_z + (to_z - from_z) * float(i + 1) / float(wedges)
+		var za: float = float(za_list[i])
+		var zb: float = float(za_list[i + 1])
 		var ya: float = _surface_y(za)
 		var yb: float = _surface_y(zb)
 		var pts: PackedVector3Array = PackedVector3Array([
@@ -372,6 +392,12 @@ func _build_side_wall(side: float) -> void:
 	var x_out: float = side * (HALF_W + 0.12)
 	var zs: Array = []
 	var z: float = PLATFORM_Z
+	while z < SLOPE_START_Z - 0.01:
+		zs.append(z)
+		z += 1.2
+	for zz in _arc_z_samples(26):
+		zs.append(float(zz))
+	z = SLOPE_END_Z
 	while z <= RUN_END_Z + 0.5:
 		zs.append(z)
 		z += 0.6
@@ -1349,7 +1375,7 @@ func _release_cue() -> void:
 		_cue_body.freeze = false
 		_cue_body.global_position = _cue_to
 		_cue_body.quaternion = _cue_to_q
-		_cue_body.linear_velocity = Vector3.ZERO
+		_cue_body.linear_velocity = Vector3(0.0, 0.0, THROW_SPEED)
 		_cue_body.angular_velocity = Vector3.ZERO
 	if _cue_vis != null and is_instance_valid(_cue_vis):
 		_cue_vis.scale = _cue_vis_base
@@ -1424,10 +1450,10 @@ func _drop_all() -> void:
 
 
 func _start_point(lane: int) -> Vector3:
-	# Four abreast on the ramp, half a metre apart down the slope so the props do not
-	# spawn inside each other, each held just above the surface of the chute.
-	var x: float = -3.3 + 2.2 * float(lane)
-	var z: float = START_Z + 0.5 * float(lane)
+	# Four abreast at the same height on the top of the arc, so nobody starts half a metre
+	# lower than the next and every shape gets the same run-up.
+	var x: float = -3.6 + 2.4 * float(lane)
+	var z: float = START_Z
 	return Vector3(x, _surface_y(z) + START_CLEAR, z)
 
 
@@ -1479,7 +1505,7 @@ func _add_racer(racer_name: String, id: String, at: Vector3) -> Dictionary:
 	# Earth's 9.8, because a real 9.8 makes a 12 m drop hang for a second and a half and
 	# every impact lands soft. 1.0 here means props share that world gravity; the extra
 	# multiplier this used to carry would now stack to 56.
-	body.gravity_scale = 1.0
+	body.gravity_scale = 1.3
 	# At 20-25 m/s a prop moves 0.4 m per physics step: thicker moves straight through
 	# a 0.24 m wall between two frames and ends up off the side of the course.
 	body.continuous_cd = true
