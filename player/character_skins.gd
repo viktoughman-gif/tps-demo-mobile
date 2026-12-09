@@ -503,6 +503,14 @@ static func _clear_dummy(skel: Skeleton3D) -> void:
 		if c.has_meta(&"skin_dummy"):
 			skel.remove_child(c)
 			c.queue_free()
+	# Skinned shells cannot live under a bone - they have to sit beside the skeleton and
+	# point at it - so they are cleared from the model root as well.
+	var host: Node = skel.get_parent()
+	if host != null:
+		for c in host.get_children():
+			if c.has_meta(&"skin_dummy"):
+				host.remove_child(c)
+				c.queue_free()
 
 
 static func _material(tint: Color = Color(0.94, 0.94, 0.95)) -> StandardMaterial3D:
@@ -575,8 +583,8 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 
 	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
 	var square: float = 0.02 if boxes else 0.46
-	_torso(skel, mat, body_w, square, 0.00, 0.585, "hips")
-	_torso(skel, mat, body_w, square, 0.46, 1.02, "chest", true)
+	_torso(skel, mat, body_w, square, 0.00, 0.54, "hips", 1.0, 1.0, 0.80)
+	_torso(skel, mat, body_w, square, 0.40, 1.02, "chest", 1.0, 0.76, 1.0)
 	# The trunk hangs off the chest bone, so any spine bend walks its hem away from the
 	# thigh roots and the butt looks detached while running. A pelvis that hangs off
 	# the hips bone - the very joint the legs rotate around - keeps that corner shut no
@@ -697,13 +705,12 @@ static func _torso_profile(t: float) -> Vector2:
 	return Vector2(0.138, 0.084)
 
 
-static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.0, square: float = 0.02, t0: float = 0.0, t1: float = 1.02, parent: String = "chest", tuck: bool = false) -> void:
-	# One lofted trunk, but not necessarily one piece: the trunk is cut at the waist and
-	# the halves are hung off different bones. The whole trunk used to hang off the chest
-	# alone, so a bent spine carried its hem - the tailbone end - backwards away from the
-	# hips and the legs, and a seated mannequin read as cut in two. The lower half now
-	# rides the hips, the upper half the chest, and the two overlap at the waist so a bend
-	# slides them past each other instead of opening a hole.
+static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.0, square: float = 0.02, t0: float = 0.0, t1: float = 1.02, parent: String = "chest", radius_k: float = 1.0, tuck_a: float = 1.0, tuck_b: float = 1.0) -> void:
+	# A slice of the same trunk, built in skeleton space and fitted into whichever bone
+	# it hangs off. The body is assembled from a few of these - belly on the hips, ribs
+	# on the chest, a belt on the hips over the join - because a single shell hung off
+	# one bone either tears at the tailbone or slides the chest sideways over the belly
+	# whenever the run cycle twists the spine.
 	var ih: int = skel.find_bone("hips")
 	var ic: int = skel.find_bone("chest")
 	var inb: int = skel.find_bone("neck")
@@ -714,9 +721,6 @@ static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.
 	var span: Vector3 = gn.origin - gh.origin
 	if span.length() < 0.10:
 		return
-	# Built in skeleton space and converted into the parent bone's space at the very end,
-	# so either half can hang off whichever joint it belongs to without a second set of
-	# hand-tuned numbers.
 	var axis: Vector3 = span.normalized()
 	var ref: Vector3 = Vector3.FORWARD if absf(Vector3.FORWARD.dot(axis)) < 0.93 else Vector3.RIGHT
 	var right: Vector3 = ref.cross(axis).normalized()
@@ -726,21 +730,23 @@ static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.
 		return
 	var gp: Transform3D = skel.get_bone_global_rest(ip)
 	var to_parent: Transform3D = gp.affine_inverse()
-	var steps: int = 5
+	var steps: int = 6
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var rings: Array = []
 	for k in steps:
-		var t: float = lerpf(t0, t1, float(k) / float(steps - 1))
+		var f: float = float(k) / float(steps - 1)
+		var t: float = lerpf(t0, t1, f)
 		var pd: Vector2 = _torso_profile(t)
-		var hw: float = pd.x * body_w
-		var hd: float = pd.y * body_w
-		# Tucked end: the first ring is pulled inward so its rim sits inside the other
-		# half instead of standing proud of it as a lip that catches the light.
-		if tuck and k == 0:
-			hw *= 0.74
-			hd *= 0.74
-			t += 0.012
+		var k_k: float = radius_k
+		# Ends can be tucked inward so their rims sit inside the neighbouring slice
+		# instead of standing proud of it as a lip that catches the light.
+		if k == 0:
+			k_k *= tuck_a
+		elif k == steps - 1:
+			k_k *= tuck_b
+		var hw: float = pd.x * body_w * k_k
+		var hd: float = pd.y * body_w * k_k
 		var c: Vector3 = gh.origin + axis * (span.length() * t)
 		var pts: Array = []
 		var cuts: Array = [[1.0, square], [square, 1.0], [-square, 1.0], [-1.0, square], [-1.0, -square], [-square, -1.0], [square, -1.0], [1.0, -square]]
