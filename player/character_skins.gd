@@ -627,9 +627,23 @@ static func _pelvis(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float, sq
 	var basis: Basis = Basis.IDENTITY
 	if absf(axis.dot(Vector3.UP)) < 0.999:
 		basis = Basis(Quaternion(Vector3.UP, axis))
-	# Sits half a hand above the hip joint, so it fills the crotch and the top of both
-	# thighs at once without dropping below them like a diaper.
-	mi.transform = Transform3D(basis, axis * 0.035)
+	# Which way the body faces, measured off the feet: the toe sits ahead of the ankle.
+	# Pushing the pelvis forward along that line is what stops it reading as a bustle
+	# hung off the back; it belongs over the crotch, not behind the tailbone.
+	var fwd: Vector3 = Vector3.ZERO
+	var it: int = skel.find_bone("toe.L")
+	var iff: int = skel.find_bone("foot.L")
+	if it >= 0 and iff >= 0:
+		var gt: Transform3D = skel.get_bone_global_rest(it)
+		var gf: Transform3D = skel.get_bone_global_rest(iff)
+		var toe_fwd: Vector3 = gh.basis.inverse() * (gt.origin - gf.origin)
+		toe_fwd.y = 0.0
+		if toe_fwd.length() > 0.01:
+			fwd = toe_fwd.normalized()
+	# Sits half a hand above the hip joint and a good hand forward of it, so it fills the
+	# crotch and the top of both thighs without dropping below them like a diaper and
+	# without bulging out behind the tailbone.
+	mi.transform = Transform3D(basis, axis * 0.038 + fwd * 0.072)
 	_attach(skel, "hips", mi)
 
 

@@ -1210,8 +1210,6 @@ func _tick_world_arrows(delta: float) -> void:
 	# A soft breathe so these read as live controls rather than paint on the wall, and
 	# the tap kick: the arrow grows under the finger instead of a screen flash.
 	var beat: float = 1.0 + 0.05 * sin(Time.get_ticks_msec() / 900.0)
-	var ctr: Vector3 = _row_point(0.0)
-	var ctr_x: float = cam.unproject_position(ctr).x if not cam.is_position_behind(ctr) else 0.0
 	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
 		var spr: Sprite2D = pair[0]
 		var dir: int = int(pair[1])
@@ -1226,20 +1224,12 @@ func _tick_world_arrows(delta: float) -> void:
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
 		spr.scale = Vector2.ONE * (px / 128.0)
 		spr.position = cam.unproject_position(pos)
-		# Which way is out of the row, taken from the row itself at this end: step from
-		# this end's own slot one place further out and see which side of the screen that
-		# lands on. Comparing against the row's centre instead was wrong whenever the end
-		# happened to sit on the far side of the middle slot - the arrow then pointed back
-		# into the row. Only when this end runs almost straight at the eye does that step
-		# collapse, and then the plain side-of-centre test takes over.
-		var out_x: float = 0.0
-		var pa: Vector3 = _row_point(float(dir) * 1.6)
-		var pb: Vector3 = _row_point(float(dir) * 2.4)
-		if not cam.is_position_behind(pa) and not cam.is_position_behind(pb):
-			out_x = cam.unproject_position(pb).x - cam.unproject_position(pa).x
-		if absf(out_x) < 6.0:
-			out_x = spr.position.x - ctr_x
-		spr.flip_h = out_x < 0.0
+		# The glyph is fixed in the row's own frame: the left end always points left, the
+		# right end always points right, and no camera state feeds back into it. Judging
+		# "outward" per frame instead flip-flopped near the middle of the room, where the
+		# two ends project almost on top of the row's centre - a few pixels of jitter
+		# would swap them between pointing together and pointing apart.
+		spr.flip_h = dir < 0
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
