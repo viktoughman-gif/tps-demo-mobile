@@ -1,0 +1,7 @@
+interface:
+  display_name: "Godot网页打包"
+  short_description: "导出Web包并发布到豆包，剔除云端资源"
+  default_prompt: "使用 $godot-web-pack 帮我完成……"
+
+policy:
+  allow_implicit_invocation: true

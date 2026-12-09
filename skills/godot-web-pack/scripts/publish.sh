@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 发布 pub/ 到豆包应用并轮询到 finished。用法: publish.sh <app_id> [项目目录]
+# 不传 app_id 则新建应用。
+set -euo pipefail
+
+APP_ID="${1:-}"
+PROJECT="${2:-}"
+if [ -z "$PROJECT" ]; then
+  for c in "$HOME/tps-demo" "$HOME/Documents/Godot/tps-demo"; do
+    [ -f "$c/project.godot" ] && PROJECT="$c" && break
+  done
+fi
+[ -d "$PROJECT/pub" ] || { echo "先跑 pack_web.sh"; exit 1; }
+
+# 找 lark-cli
+CLI="${LARK_CLI:-}"
+if [ -z "$CLI" ]; then
+  for c in "$(command -v lark-cli 2>/dev/null || true)" "$HOME/vm/resource-loader/bin/lark-cli"; do
+    [ -n "$c" ] && [ -x "$c" ] && CLI="$c" && break
+  done
+fi
+[ -n "${CLI:-}" ] || { echo "找不到 lark-cli，设置 LARK_CLI"; exit 1; }
+
+cd "$PROJECT"
+ARGS=(apps +deploy --dir pub)
+[ -n "$APP_ID" ] && ARGS+=(--app-id "$APP_ID")
+
+OUT=$("$CLI" "${ARGS[@]}" 2>&1)
+echo "$OUT"
+release=$(echo "$OUT" | grep -o '"release_id": "[^"]*"' | head -1 | cut -d'"' -f4)
+app=$(echo "$OUT" | grep -o '"app_id": "[^"]*"' | head -1 | cut -d'"' -f4)
+[ -n "$release" ] || exit 1
+
+for i in $(seq 1 20); do
+  sleep 10
+  R=$("$CLI" apps +release-get --app-id "$app" --release-id "$release" 2>&1)
+  echo "$R" | grep -q '"status": "finished"' && break
+done
+
+echo "$R" | grep -E '"online_url"|"status"'
