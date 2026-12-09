@@ -40,7 +40,7 @@ func _ready() -> void:
 	cam.current = true
 	for i in 12:
 		await get_tree().process_frame
-	for pair in [[Vector3(1.5, 0.95, 1.5), "run_side"], [Vector3(0.0, 1.0, 1.7), "run_front"], [Vector3(1.5, 1.0, -1.5), "run_back"]]:
+	for pair in [[Vector3(1.5, 0.95, 1.5), "run_side"], [Vector3(0.0, 1.0, 1.7), "run_front"], [Vector3(0.8, 1.55, 2.35), "run_back"]]:
 		cam.position = pair[0]
 		cam.look_at(Vector3(0.0, 0.92, 0.0))
 		for i in 8:

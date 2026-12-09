@@ -606,7 +606,7 @@ static func _pelvis(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float, sq
 		return
 	var axis: Vector3 = up.normalized()
 	var height: float = 0.235
-	var radius: float = 0.132 * body_w
+	var radius: float = 0.138 * body_w
 	var mesh: Mesh
 	if absf(square - 0.02) < 0.01:
 		var bm: BoxMesh = BoxMesh.new()
@@ -640,10 +640,10 @@ static func _pelvis(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float, sq
 		toe_fwd.y = 0.0
 		if toe_fwd.length() > 0.01:
 			fwd = toe_fwd.normalized()
-	# Sits half a hand above the hip joint and a good hand forward of it, so it fills the
-	# crotch and the top of both thighs without dropping below them like a diaper and
-	# without bulging out behind the tailbone.
-	mi.transform = Transform3D(basis, axis * 0.038 + fwd * 0.072)
+	# Centred on the hip joint, a finger forward and a little up: far enough forward to
+	# fill the crotch and both thigh tops, back enough that the tail keeps its own line.
+	# Pushed forward the whole way it read as a bustle carried in front of the hips.
+	mi.transform = Transform3D(basis, axis * 0.030 + fwd * 0.035)
 	_attach(skel, "hips", mi)
 
 

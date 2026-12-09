@@ -104,6 +104,9 @@ var _shelf_root: Node3D = null
 var _arrow_l: Sprite2D = null
 var _arrow_r: Sprite2D = null
 var _arrow_root: CanvasLayer = null
+# Which of the two chevrons currently sits on the left of the screen. Held as state so
+# a near-overlap cannot make the pair flip between 几 and 》 dozens of times a second.
+var _arrow_left_is_l: bool = true
 # Tap feedback lives in the world too: the chevron itself kicks back instead of a
 # screen button flashing.
 var _pop_l: float = 0.0
@@ -1210,13 +1213,17 @@ func _tick_world_arrows(delta: float) -> void:
 	# A soft breathe so these read as live controls rather than paint on the wall, and
 	# the tap kick: the arrow grows under the finger instead of a screen flash.
 	var beat: float = 1.0 + 0.05 * sin(Time.get_ticks_msec() / 900.0)
+	var xs: Array = [0.0, 0.0]
+	var i: int = 0
 	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
 		var spr: Sprite2D = pair[0]
 		var dir: int = int(pair[1])
 		var pop: float = float(pair[2])
 		var pos: Vector3 = _arrow_point(dir)
+		i += 1
 		if not live or cam.is_position_behind(pos):
 			spr.visible = false
+			xs[i - 1] = -1.0e6
 			continue
 		spr.visible = true
 		# Fixed pixel size: the texture is 128 px across, so scaling it by px/128 gives
@@ -1224,12 +1231,19 @@ func _tick_world_arrows(delta: float) -> void:
 		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
 		spr.scale = Vector2.ONE * (px / 128.0)
 		spr.position = cam.unproject_position(pos)
-		# The glyph is fixed in the row's own frame: the left end always points left, the
-		# right end always points right, and no camera state feeds back into it. Judging
-		# "outward" per frame instead flip-flopped near the middle of the room, where the
-		# two ends project almost on top of the row's centre - a few pixels of jitter
-		# would swap them between pointing together and pointing apart.
-		spr.flip_h = dir < 0
+		xs[i - 1] = spr.position.x
+	# The pair has to read as a bracket - 几, two strokes leaving the row outward and
+	# apart - from every seat, so which glyph sits on the left is decided by the two
+	# arrows' own screen order, not by the row's centre and not by a world axis. The
+	# only thing that ever made this flicker was comparing against something that drifts
+	# between the two arrows; this compares them to each other, and a wide dead band
+	# means a near-overlap cannot flip it back and forth.
+	if live and xs[0] > -1.0e5 and xs[1] > -1.0e5:
+		var gap: float = xs[1] - xs[0]
+		if absf(gap) > 14.0:
+			_arrow_left_is_l = gap > 0.0
+	_arrow_l.flip_h = _arrow_left_is_l
+	_arrow_r.flip_h = not _arrow_left_is_l
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
