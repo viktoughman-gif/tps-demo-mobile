@@ -575,7 +575,8 @@ static func _build_dummy(skel: Skeleton3D, style_id: String = SKIN_DUMMY) -> voi
 
 	var body_w: float = 1.0 + 0.55 * (limb_scale - 1.0)
 	var square: float = 0.02 if boxes else 0.46
-	_torso(skel, mat, body_w, square)
+	_torso(skel, mat, body_w, square, 0.00, 0.585, "hips")
+	_torso(skel, mat, body_w, square, 0.46, 1.02, "chest", true)
 	# The trunk hangs off the chest bone, so any spine bend walks its hem away from the
 	# thigh roots and the butt looks detached while running. A pelvis that hangs off
 	# the hips bone - the very joint the legs rotate around - keeps that corner shut no
@@ -677,56 +678,75 @@ static func _box_mesh(skel: Skeleton3D, bone: String, g: Transform3D, mat: Stand
 	_attach(skel, bone, mi)
 
 
-static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.0, square: float = 0.02) -> void:
-	# One continuous trunk instead of a belly slab and a chest slab butted together.
-	# The old pair had two different cross sections meeting at the waist, and each was
-	# built with a basis taken from the world-space spine while being applied in the
-	# bone's own space, so both boxes came out tilted: from the side the body read as
-	# two boards skewered at an angle, which is what looked wrong at the chest/abdomen
-	# joint. A lofted body fixes the tilt (it is built directly in bone space) and lets
-	# the silhouette taper from the ribcage down to the waist like a body does.
-	var ih: int = skel.find_bone("hips")
-	var ic: int = skel.find_bone("chest")
-	var inb: int = skel.find_bone("neck")
-	if ih < 0 or ic < 0 or inb < 0:
-		return
-	var gc: Transform3D = skel.get_bone_global_rest(ic)
-	var gh: Transform3D = skel.get_bone_global_rest(ih)
-	var gn: Transform3D = skel.get_bone_global_rest(inb)
-	# Everything below is in the chest bone's local space, which is where the mesh
-	# actually lives: same units, no cross-space rotation.
-	var ph: Vector3 = gc.basis.inverse() * (gh.origin - gc.origin)
-	var pn: Vector3 = gc.basis.inverse() * (gn.origin - gc.origin)
-	var cap: Vector3 = (pn - ph)
-	if cap.length() < 0.10:
-		return
-	var axis: Vector3 = cap.normalized()
-	var ref: Vector3 = Vector3.FORWARD if absf(Vector3.FORWARD.dot(axis)) < 0.93 else Vector3.RIGHT
-	var right: Vector3 = ref.cross(axis).normalized()
-	var fwd: Vector3 = right.cross(axis).normalized()
-	# t along the spine, half-width, half-depth. Narrow at the waist, widest over the
-	# ribs, a touch narrower again at the collarbone.
-	# Hips are the widest of the lower half: run the loft past the hip bone and the
-	# body looks like a coat with legs poking out of the hem instead of a waist.
-	var profile: Array = [
+static func _torso_profile(t: float) -> Vector2:
+	# Half-width and half-depth at a point along the spine: t 0 at the hips, 1 at the
+	# neck. Narrow at the waist, widest over the ribs, a touch narrower at the collar.
+	const KEYS: Array = [
 		[0.00, 0.150, 0.095],
 		[0.20, 0.118, 0.082],
 		[0.48, 0.152, 0.098],
 		[0.80, 0.172, 0.106],
 		[1.02, 0.138, 0.084],
 	]
+	for i in range(KEYS.size() - 1):
+		var a: Array = KEYS[i]
+		var b: Array = KEYS[i + 1]
+		if t <= float(b[0]) or i == KEYS.size() - 2:
+			var f: float = clampf((t - float(a[0])) / maxf(0.001, float(b[0]) - float(a[0])), 0.0, 1.0)
+			return Vector2(lerpf(float(a[1]), float(b[1]), f), lerpf(float(a[2]), float(b[2]), f))
+	return Vector2(0.138, 0.084)
+
+
+static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.0, square: float = 0.02, t0: float = 0.0, t1: float = 1.02, parent: String = "chest", tuck: bool = false) -> void:
+	# One lofted trunk, but not necessarily one piece: the trunk is cut at the waist and
+	# the halves are hung off different bones. The whole trunk used to hang off the chest
+	# alone, so a bent spine carried its hem - the tailbone end - backwards away from the
+	# hips and the legs, and a seated mannequin read as cut in two. The lower half now
+	# rides the hips, the upper half the chest, and the two overlap at the waist so a bend
+	# slides them past each other instead of opening a hole.
+	var ih: int = skel.find_bone("hips")
+	var ic: int = skel.find_bone("chest")
+	var inb: int = skel.find_bone("neck")
+	if ih < 0 or ic < 0 or inb < 0:
+		return
+	var gh: Transform3D = skel.get_bone_global_rest(ih)
+	var gn: Transform3D = skel.get_bone_global_rest(inb)
+	var span: Vector3 = gn.origin - gh.origin
+	if span.length() < 0.10:
+		return
+	# Built in skeleton space and converted into the parent bone's space at the very end,
+	# so either half can hang off whichever joint it belongs to without a second set of
+	# hand-tuned numbers.
+	var axis: Vector3 = span.normalized()
+	var ref: Vector3 = Vector3.FORWARD if absf(Vector3.FORWARD.dot(axis)) < 0.93 else Vector3.RIGHT
+	var right: Vector3 = ref.cross(axis).normalized()
+	var fwd: Vector3 = right.cross(axis).normalized()
+	var ip: int = skel.find_bone(parent)
+	if ip < 0:
+		return
+	var gp: Transform3D = skel.get_bone_global_rest(ip)
+	var to_parent: Transform3D = gp.affine_inverse()
+	var steps: int = 5
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var rings: Array = []
-	for sec in profile:
-		var t: float = float(sec[0])
-		var hw: float = float(sec[1]) * body_w
-		var hd: float = float(sec[2]) * body_w
-		var c: Vector3 = ph + axis * (cap.length() * t)
+	for k in steps:
+		var t: float = lerpf(t0, t1, float(k) / float(steps - 1))
+		var pd: Vector2 = _torso_profile(t)
+		var hw: float = pd.x * body_w
+		var hd: float = pd.y * body_w
+		# Tucked end: the first ring is pulled inward so its rim sits inside the other
+		# half instead of standing proud of it as a lip that catches the light.
+		if tuck and k == 0:
+			hw *= 0.74
+			hd *= 0.74
+			t += 0.012
+		var c: Vector3 = gh.origin + axis * (span.length() * t)
 		var pts: Array = []
 		var cuts: Array = [[1.0, square], [square, 1.0], [-square, 1.0], [-1.0, square], [-1.0, -square], [-square, -1.0], [square, -1.0], [1.0, -square]]
 		for p2 in cuts:
-			pts.append(c + right * (hw * float(p2[0])) + fwd * (hd * float(p2[1])))
+			var wp: Vector3 = c + right * (hw * float(p2[0])) + fwd * (hd * float(p2[1]))
+			pts.append(to_parent * wp)
 		rings.append(pts)
 	for r in range(rings.size() - 1):
 		var a: Array = rings[r]
@@ -735,7 +755,6 @@ static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.
 			var j2: int = (j + 1) % 8
 			for v in [a[j], a[j2], b[j2], b[j2], b[j], a[j]]:
 				st.add_vertex(v)
-	# Caps, so the trunk is solid seen from below the waist or above the collar.
 	for ring_idx in [0, rings.size() - 1]:
 		var ring: Array = rings[ring_idx]
 		var c2: Vector3 = Vector3.ZERO
@@ -752,10 +771,7 @@ static func _torso(skel: Skeleton3D, mat: StandardMaterial3D, body_w: float = 1.
 	mi.material_override = mat
 	mi.set_meta(&"skin_dummy", true)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	_attach(skel, "chest", mi)
-	# The loft runs past the hip bone down to the crotch, which is what keeps the legs
-	# attached: a separate pelvis block used to sit proud of the body like a box worn
-	# in front of the hips.
+	_attach(skel, parent, mi)
 
 
 static func _attach(skel: Skeleton3D, bone: String, item: Node3D) -> void:
