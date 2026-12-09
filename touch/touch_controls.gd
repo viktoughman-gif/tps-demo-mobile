@@ -186,6 +186,46 @@ func _pc_view_button() -> void:
 	b.text = "1P" if _is_fp() else "3P"
 	_pc_button = b
 	get_tree().process_frame.connect(_pc_button_refresh)
+	# Desktop never auto-captures the pointer any more, so hand the cursor over on
+	# purpose from here; otherwise the look controls have nothing to drive.
+	var c: Button = Button.new()
+	c.name = "CaptureChip"
+	c.focus_mode = Control.FOCUS_NONE
+	c.anchor_left = 1.0
+	c.anchor_right = 1.0
+	c.offset_left = -328.0
+	c.offset_right = -216.0
+	c.offset_top = 16.0
+	c.offset_bottom = 62.0
+	c.add_theme_font_size_override("font_size", 19)
+	c.text = "CAPTURE"
+	c.pressed.connect(func() -> void:
+		var s: Node = _sync()
+		if s != null and s.has_method(&"request_capture"):
+			s.call(&"request_capture", true)
+		else:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	)
+	add_child(c)
+	# A desktop has no hardware back button and the pads that used to carry one are
+	# gone on this branch, so the menu needs its own chip - otherwise the only way out
+	# of a level is killing the window.
+	var m: Button = Button.new()
+	m.name = "MenuChip"
+	m.focus_mode = Control.FOCUS_NONE
+	m.anchor_left = 1.0
+	m.anchor_right = 1.0
+	m.offset_left = -208.0
+	m.offset_right = -112.0
+	m.offset_top = 16.0
+	m.offset_bottom = 62.0
+	m.add_theme_font_size_override("font_size", 19)
+	m.text = "MENU"
+	m.pressed.connect(func() -> void:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		get_tree().change_scene_to_file("res://main/main.tscn")
+	)
+	add_child(m)
 
 
 func _is_fp() -> bool:

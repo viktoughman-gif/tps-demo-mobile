@@ -170,6 +170,10 @@ const TP_FAR: float = 300.0
 
 
 var _owned: bool = false
+	# True only while the player deliberately hands the pointer to the camera (CAPTURE
+	# chip or Esc). Any other grab is undone next frame, so a test run or a scene change
+	# can never leave the desktop cursor parked mid-screen with no way back.
+var _capture_intent: bool = false
 # A level can borrow the viewport camera (the roll course follows its own prop down
 # the chute). While that is on, this body must stop reclaiming the view every frame.
 var cam_yield: bool = false
@@ -216,7 +220,10 @@ func _claim_if_mine() -> void:
 			get_multiplayer_authority(), multiplayer.get_unique_id(),
 			int(net.get("local_id")) if net != null else -1,
 			camera_camera.name, str(camera_camera.is_current())])
-	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	# Grabbing the OS pointer on spawn is wrong on desktop: on macOS MOUSE_MODE_CAPTURED
+	# warps the user's own cursor to the screen centre and hides it, so merely launching
+	# the demo steals their pointer. Capture is explicit now (CAPTURE chip / Esc).
+	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if not _desktop_pointer() else Input.MOUSE_MODE_VISIBLE)
 	set_process(true)
 	set_process_input(true)
 
@@ -227,7 +234,13 @@ func _process(delta: float) -> void:
 		if not _owned:
 			if color_rect != null:
 				color_rect.hide()
+				# It is a black fade sheet, not a button: it must never eat a click, or the
+				# click that recaptures the pointer never reaches the unhandled pass.
+				color_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			return
+	if _desktop_pointer() and not _capture_intent \
+			and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	# Something else in the level can steal the viewport camera (a scene camera
 	# marked current, a re-instanced body). Whoever owns this body reclaims the
 	# view, so in every level the human actually drives their own eyes.
@@ -907,8 +920,34 @@ func is_first_person() -> bool:
 	return first_person
 
 
+func _desktop_pointer() -> bool:
+	# Only a desktop has a real cursor to protect. A touch device (native mobile or
+	# web on a phone) reports a touchscreen, so it keeps handing the pointer over at
+	# spawn exactly like before.
+	return not OS.has_feature("mobile") and not DisplayServer.is_touchscreen_available()
+
+
+func request_capture(on: bool) -> void:
+	_capture_intent = on
+	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if on else Input.MOUSE_MODE_VISIBLE)
+
+
 func _input(input_event: InputEvent) -> void:
 	if not _owned:
+		return
+	if input_event is InputEventKey and input_event.pressed and not input_event.echo \
+			and (input_event as InputEventKey).keycode == KEY_ESCAPE:
+		# Desktop: the pointer is grabbed for look, so there has to be a way back to it
+		# that does not dump the player straight out of the level. The first Esc frees
+		# the cursor, and the level turns the next one into the quit it always was.
+		# A toggle, not a release: clicking must never grab the pointer back, or the
+		# first click after freeing it makes the cursor vanish again mid-aim. Esc is
+		# the one thing that both lets go and takes hold.
+		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
+			request_capture(false)
+		elif Input.get_mouse_mode() == Input.MOUSE_MODE_VISIBLE:
+			request_capture(true)
+		get_viewport().set_input_as_handled()
 		return
 	if input_event is InputEventKey and input_event.pressed and not input_event.echo \
 			and (input_event as InputEventKey).keycode == KEY_V:
@@ -926,7 +965,12 @@ func _input(input_event: InputEvent) -> void:
 		var camera_speed_this_frame = CAMERA_MOUSE_ROTATION_SPEED
 		if aiming:
 			camera_speed_this_frame *= 0.75
-		rotate_camera(input_event.screen_relative * camera_speed_this_frame)
+		# screen_relative is what a grabbed pointer reports; relative is the fallback
+		# that also carries synthetic motion, so a test harness can turn the camera.
+		var rel: Vector2 = input_event.screen_relative
+		if rel.length() < 0.001:
+			rel = input_event.relative
+		rotate_camera(rel * camera_speed_this_frame)
 
 
 func rotate_camera(move: Vector2) -> void:
