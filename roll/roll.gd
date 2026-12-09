@@ -107,6 +107,10 @@ var _arrow_root: CanvasLayer = null
 # Which of the two chevrons currently sits on the left of the screen. Held as state so
 # a near-overlap cannot make the pair flip between 几 and 》 dozens of times a second.
 var _arrow_left_is_l: bool = true
+var _arrow_pend: bool = true
+var _arrow_pen_t: float = 0.0
+const ARROW_FLIP_PX: float = 78.0
+const ARROW_FLIP_HOLD: float = 0.22
 # Tap feedback lives in the world too: the chevron itself kicks back instead of a
 # screen button flashing.
 var _pop_l: float = 0.0
@@ -1240,8 +1244,24 @@ func _tick_world_arrows(delta: float) -> void:
 	# means a near-overlap cannot flip it back and forth.
 	if live and xs[0] > -1.0e5 and xs[1] > -1.0e5:
 		var gap: float = xs[1] - xs[0]
-		if absf(gap) > 14.0:
-			_arrow_left_is_l = gap > 0.0
+		# Two gates, because a small camera nudge near the edge-on view swings the
+		# projected order of the pair by a hundred pixels in one frame: the gap has to
+		# clear ARROW_FLIP_PX, and the same side has to hold for ARROW_FLIP_HOLD before
+		# the glyphs swap. Between those the arrows simply keep the side they are on.
+		var want: bool = gap > 0.0
+		if absf(gap) > ARROW_FLIP_PX and want != _arrow_left_is_l:
+			if _arrow_pend == want:
+				_arrow_pen_t += delta
+			else:
+				_arrow_pend = want
+				_arrow_pen_t = 0.0
+			if _arrow_pen_t >= ARROW_FLIP_HOLD:
+				_arrow_left_is_l = want
+				_arrow_pen_t = 0.0
+				_arrow_pend = want
+		else:
+			_arrow_pen_t = 0.0
+			_arrow_pend = _arrow_left_is_l
 	_arrow_l.flip_h = _arrow_left_is_l
 	_arrow_r.flip_h = not _arrow_left_is_l
 
