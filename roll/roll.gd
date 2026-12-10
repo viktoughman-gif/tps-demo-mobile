@@ -101,8 +101,8 @@ var _shake: float = 0.0
 var _remote: Dictionary = {}
 var _roll_send_t: float = 0.0
 var _shelf_root: Node3D = null
-var _arrow_l: Sprite2D = null
-var _arrow_r: Sprite2D = null
+var _arrow_l: Control = null
+var _arrow_r: Control = null
 var _arrow_root: CanvasLayer = null
 # Which of the two chevrons currently sits on the left of the screen. Held as state so
 # a near-overlap cannot make the pair flip between 几 and 》 dozens of times a second.
@@ -1179,91 +1179,77 @@ func _row_axis() -> Vector3:
 
 
 func _build_world_arrows() -> void:
+	# Fixed screen keys beside the action button, on purpose. These used to be 2D
+	# sprites pinned to world points on the row's arms: the camera then dragged them
+	# across the glass, and past the side view the pair stacked on one spot. A thumb
+	# has to find the same place every time, so nothing here is projected.
 	if _arrow_root != null:
 		return
-	# These are 2D sprites pinned to the row's ends in screen space. As 3D quads they
-	# had to be turned to face the eye by hand every frame, and anything that got
-	# between the eye and them - the ramp, the walls - slid over the glyph and sawed
-	# it into a thin sliver. Screen sprites cannot be occluded, cannot be squashed by
-	# perspective, and stay exactly the same shape from every seat in the room.
 	_arrow_root = CanvasLayer.new()
 	_arrow_root.name = "RowArrows"
 	_arrow_root.layer = 30
 	add_child(_arrow_root)
-	var tex: ImageTexture = _arrow_texture()
 	for dir in [-1, 1]:
-		var spr: Sprite2D = Sprite2D.new()
-		spr.name = "ArrowL" if dir < 0 else "ArrowR"
-		spr.texture = tex
-		spr.centered = true
-		spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-		spr.flip_h = dir < 0
-		_arrow_root.add_child(spr)
+		var w: float = 118.0
+		var h: float = 116.0
+		var margin: float = 28.0
+		var box: Panel = Panel.new()
+		box.name = "ArrowL" if dir < 0 else "ArrowR"
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.anchor_top = 1.0
+		box.anchor_bottom = 1.0
 		if dir < 0:
-			_arrow_l = spr
+			box.anchor_left = 0.0
+			box.anchor_right = 0.0
+			box.offset_left = margin
+			box.offset_right = margin + w
 		else:
-			_arrow_r = spr
+			box.anchor_left = 1.0
+			box.anchor_right = 1.0
+			box.offset_left = -margin - w
+			box.offset_right = -margin
+		box.offset_top = -236.0 - h
+		box.offset_bottom = -236.0
+		var sb: StyleBoxFlat = StyleBoxFlat.new()
+		sb.bg_color = Color(0.09, 0.07, 0.05, 0.92)
+		sb.border_color = Color(0.98, 0.66, 0.24) if dir < 0 else Color(0.58, 0.92, 0.58)
+		sb.set_border_width_all(3)
+		sb.set_corner_radius_all(24)
+		box.add_theme_stylebox_override("panel", sb)
+		var label: Label = Label.new()
+		label.text = "<" if dir < 0 else ">"
+		label.add_theme_font_size_override("font_size", 62)
+		label.add_theme_color_override("font_color", Color(0.99, 0.94, 0.82))
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		box.add_child(label)
+		box.visible = false
+		_arrow_root.add_child(box)
+		if dir < 0:
+			_arrow_l = box
+		else:
+			_arrow_r = box
+
 
 
 func _tick_world_arrows(delta: float) -> void:
 	if _arrow_l == null or _arrow_r == null:
 		return
-	var live: bool = _state == "select"
+	# No projection and no side-swapping any more: the pair is a fixed bracket, so
+	# the only feedback left is a colour kick. Size stays put, which keeps the touch
+	# rect exactly under the graphics.
 	_pop_l = maxf(0.0, _pop_l - delta * 3.4)
 	_pop_r = maxf(0.0, _pop_r - delta * 3.4)
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null:
-		live = false
-	# A soft breathe so these read as live controls rather than paint on the wall, and
-	# the tap kick: the arrow grows under the finger instead of a screen flash.
-	var beat: float = 1.0 + 0.05 * sin(Time.get_ticks_msec() / 900.0)
-	var xs: Array = [0.0, 0.0]
-	var i: int = 0
-	for pair in [[_arrow_l, -1, _pop_l], [_arrow_r, 1, _pop_r]]:
-		var spr: Sprite2D = pair[0]
-		var dir: int = int(pair[1])
-		var pop: float = float(pair[2])
-		var pos: Vector3 = _arrow_point(dir)
-		i += 1
-		if not live or cam.is_position_behind(pos):
-			spr.visible = false
-			xs[i - 1] = -1.0e6
-			continue
-		spr.visible = true
-		# Fixed pixel size: the texture is 128 px across, so scaling it by px/128 gives
-		# exactly ARROW_PX on screen at any distance and any resolution.
-		var px: float = ARROW_PX * beat * (1.0 + 0.22 * pop)
-		spr.scale = Vector2.ONE * (px / 128.0)
-		spr.position = cam.unproject_position(pos)
-		xs[i - 1] = spr.position.x
-	# The pair has to read as a bracket - 几, two strokes leaving the row outward and
-	# apart - from every seat, so which glyph sits on the left is decided by the two
-	# arrows' own screen order, not by the row's centre and not by a world axis. The
-	# only thing that ever made this flicker was comparing against something that drifts
-	# between the two arrows; this compares them to each other, and a wide dead band
-	# means a near-overlap cannot flip it back and forth.
-	if live and xs[0] > -1.0e5 and xs[1] > -1.0e5:
-		var gap: float = xs[1] - xs[0]
-		# Two gates, because a small camera nudge near the edge-on view swings the
-		# projected order of the pair by a hundred pixels in one frame: the gap has to
-		# clear ARROW_FLIP_PX, and the same side has to hold for ARROW_FLIP_HOLD before
-		# the glyphs swap. Between those the arrows simply keep the side they are on.
-		var want: bool = gap > 0.0
-		if absf(gap) > ARROW_FLIP_PX and want != _arrow_left_is_l:
-			if _arrow_pend == want:
-				_arrow_pen_t += delta
-			else:
-				_arrow_pend = want
-				_arrow_pen_t = 0.0
-			if _arrow_pen_t >= ARROW_FLIP_HOLD:
-				_arrow_left_is_l = want
-				_arrow_pen_t = 0.0
-				_arrow_pend = want
-		else:
-			_arrow_pen_t = 0.0
-			_arrow_pend = _arrow_left_is_l
-	_arrow_l.flip_h = _arrow_left_is_l
-	_arrow_r.flip_h = not _arrow_left_is_l
+	var live: bool = _state == "select"
+	for pair in [[_arrow_l, _pop_l], [_arrow_r, _pop_r]]:
+		var box: Control = pair[0]
+		var pop: float = float(pair[1])
+		box.visible = live
+		if live:
+			box.modulate = Color(1.0 + 0.3 * pop, 1.0 + 0.3 * pop, 1.0 + 0.3 * pop, 1.0)
+
 
 
 func _make_button(root: Control, nm: String, text: String, width: float, height: float, dx: float, bottom: float, accent: Color, font: int) -> Panel:
@@ -1371,12 +1357,10 @@ func _arrow_at(pos: Vector2) -> int:
 	if cam == null:
 		return 0
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var node: Sprite2D = pair[0]
+		var node: Control = pair[0]
 		if node == null or not node.visible:
 			continue
-		var c: Vector2 = node.position
-		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
-		if c.distance_to(pos) < hit_r:
+		if node.get_global_rect().grow(10.0).has_point(pos):
 			return int(pair[1])
 	return 0
 
@@ -1386,13 +1370,10 @@ func _arrow_hit(pos: Vector2) -> bool:
 	if cam == null:
 		return false
 	for pair in [[_arrow_l, -1], [_arrow_r, 1]]:
-		var node: Sprite2D = pair[0]
+		var node: Control = pair[0]
 		if node == null or not node.visible:
 			continue
-		var c: Vector2 = node.position
-		# Constant on-screen size, so the touch target is constant too.
-		var hit_r: float = maxf(58.0, ARROW_PX * 0.62)
-		if c.distance_to(pos) < hit_r:
+		if node.get_global_rect().grow(10.0).has_point(pos):
 			if _cycle_step(int(pair[1])):
 				if int(pair[1]) < 0:
 					_pop_l = 1.0

@@ -44,6 +44,16 @@ bash <skill>/scripts/pack_web.sh              # 导出 + 报体积
 bash <skill>/scripts/publish.sh app_xxx       # 发到已有豆包应用；不给参数则新建
 ```
 
+**发布前必须验场景（硬门禁，不许跳过）：** `pack_web.sh` 会先用无头模式逐个加载 `menu/main_menu.tscn`、`roll/roll.tscn`、`sandbox/sandbox.tscn`、`player/player.tscn`，出现 `SCRIPT ERROR` 就 `exit 1` 停在打包之前。
+
+原因：**导出不检查脚本语法**。`.gd` 里删掉一个函数、写错一个符号，导出照样成功、zip 照样打出、deploy 照样 `finished`，装到手机上就是那个场景全空白——用户会以为是自己的操作问题，白测一轮。所以任何改动过 `.gd` 的版本，都先跑这条自检；要手工复验某个场景就直接：
+
+```bash
+timeout 60 <godot> --headless --path . --quit-after 30 roll/roll.tscn 2>&1 | grep -A1 "SCRIPT ERROR"
+```
+
+**改 `.gd` 的纪律：** 不要用"从 A 函数切到 B 函数"的整块替换（会把中间的函数一起删掉，而且语法仍然合法、不报错）。逐个函数替换，替换后确认相邻函数（如 `_make_button`）还在，再跑上述自检。
+
 体积硬上限（超了就是 400/413，不是权限问题）：
 
 | 通道 | 上限 | 交付形态 |
