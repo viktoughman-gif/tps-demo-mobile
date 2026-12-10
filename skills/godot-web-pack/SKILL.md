@@ -84,3 +84,20 @@ timeout 60 <godot> --headless --path . --quit-after 30 roll/roll.tscn 2>&1 | gre
 - 云主机没有 WebGL2，不能拿它当"能跑"的证据；真机或带 GPU 的浏览器才算数。
 - 豆包发布凭证由平台按会话注入，磁盘上不存在、跨机器不可携带：换机器后旧应用只能读不能发，只能在同一台机器上发或新建应用。这是身份限制，不是打包问题。
 - `export_presets.cfg` 要在两台机器都提交，否则两边导出的包不一致。
+
+## 六、重复下载 / 每次重下几十 MB
+
+现象：手机每次冷开都要重下 ~39MB `index.wasm` + ~17MB `index.pck`。
+
+原因：豆包静态托管把**每一个子路径**都 302 到 `lf-miaoda-compiled-static.feishucdn.com/...?...X-Tos-Expires=600&X-Tos-Signature=...`，URL 每次带新签名，浏览器 HTTP 缓存永远不命中。注意 **service worker 在这种链路上不可用**：Chrome 明确拒绝注册"脚本地址会 302"的 SW（报 `The script resource is behind a redirect, which is disallowed`），所以 SW 方案在这家托管上是死路。
+
+现方案（`pack_web.sh` 已内置，勿手工改 `pub/`）：
+
+- 构建时把 `index.wasm`/`index.pck` 的 md5 直接写进 `index.html` 的 `#tps-asset-cache` 脚本（无需运行时再取 json，避开跨域读 302 响应）。
+- 该脚本**必须注入在 `</head>`**——引擎启动脚本在 body 里，注入晚了 `fetch` 已经被调用过。
+- 运行时给 `window.fetch` 打补丁：请求名以 `index.wasm`/`index.pck` 结尾时（Godot 传的是相对名，正则要允许无前导 `/`），先查 IndexedDB `tps-assets/files`，键为 `kind:md5`；命中直接 `new Response(blob, {headers:{'Content-Type':'application/wasm'|<octet-stream>}})` 返回，未命中才走网络，成功后 `resp.clone().blob()` 存入。
+- 启动时用 openCursor 删掉不匹配当前哈希的旧条目，避免每版都留 57MB。
+
+验证方法（本地即可，别只看"能跑"）：`python3` 起本地服务 + `chromium --headless=new --user-data-dir=<干净目录>` 连续跑两次，统计服务端对 `index.wasm|index.pck` 的请求数——第一次 2，**第二次必须 0**；同时看 profile 下 `Default/IndexedDB` 是否涨到 ~55M。
+
+注意事项：清站点数据/隐私模式会丢缓存（退回全量下载）；Safari 对非安装站点的存储有配额，写失败时 `write()` 静默跳过、只退化不报错。
