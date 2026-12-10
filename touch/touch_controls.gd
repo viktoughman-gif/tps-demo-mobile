@@ -120,11 +120,11 @@ func _process(delta: float) -> void:
 		Input.action_release(&"aim")
 	# 0.11 s in, 0.16 s out: fast enough to feel like it is already there, slow enough
 	# that the eye registers a fade instead of a jump cut.
-	# Row scene: no walking, so the stick is hidden there rather than left on screen
-	# as a control that does nothing. It is hidden, never zeroed - writing into the
-	# shared stick state was what killed movement in every other scene once the flag
-	# was left set.
-	var want_vis: float = 0.0 if roll_ui else (1.0 if _stick_touch != -1 else 0.0)
+	# The stick is shown everywhere, the roller scene included: that level instantiates
+	# its own player and is walkable, so hiding the pad there left the robot stuck in
+	# place with no control on screen. Suppression here was the wrong lever - the row's
+	# own controls already claim their taps through ui_claim.
+	var want_vis: float = 1.0 if _stick_touch != -1 else 0.0
 	var vis_k: float = 9.0 if want_vis > _stick_vis else 6.0
 	_stick_vis = move_toward(_stick_vis, want_vis, vis_k * delta)
 	if _hint_time > 0.0:

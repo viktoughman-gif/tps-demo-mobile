@@ -46,6 +46,15 @@ func _run() -> void:
 	_roll.call("_drag_finger", 2, Vector2(-80.0, 0.0))
 	print("row_owner swipe=%.1f (want 0.0, stepped)" % float(_roll.get("_swipe")))
 
+	# 4b) pitch must not stop at the old +-72 clamp: six 100 px drags down is 132 deg.
+	_roll.set("_state", "aim")
+	_roll.set("_aim_grab", 3)
+	_roll.set("_aim_pitch", 0.0)
+	for i in 6:
+		_roll.call("_drag_finger", 3, Vector2(0.0, 100.0))
+	print("pitch_full=%.1f (want 132.0, old clamp stopped at 72)" % float(_roll.get("_aim_pitch")))
+	_roll.set("_aim_pitch", 0.0)
+
 	# 5) the held prop's screen disc is the grab target, and only that.
 	_roll.set("_state", "aim")
 	_roll.call("_update_cards")

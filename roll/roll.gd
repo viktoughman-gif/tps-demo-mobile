@@ -1635,8 +1635,11 @@ func _aim_spin(rel: Vector2) -> void:
 	# other way round because the old mapping was written from the camera's point of
 	# view instead of from the object's; both axes are flipped together so the object
 	# stays under the finger on the diagonal too.
+	# Both axes wrap instead of stopping: the pitch used to clamp at +-72 degrees, so
+	# a prop that needed to start upside down - a drum on its rim, a box on its corner -
+	# simply could not be turned past that and the thumb hit an invisible wall.
 	_aim_yaw = fposmod(_aim_yaw + rel.x * AIM_SENS_X, 360.0)
-	_aim_pitch = clampf(_aim_pitch + rel.y * AIM_SENS_Y, -72.0, 72.0)
+	_aim_pitch = wrapf(_aim_pitch + rel.y * AIM_SENS_Y, -180.0, 180.0)
 	_aim_move += absf(rel.x) + absf(rel.y)
 
 
