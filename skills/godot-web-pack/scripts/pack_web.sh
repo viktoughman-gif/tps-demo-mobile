@@ -83,97 +83,102 @@ open(path, 'w').write(html)
 print("iOS 视口适配: 已注入")
 PYEOF
 
-# --- service worker：绕开平台的临时签名地址 -----------------------------------
+# --- 资源自缓存：绕开平台的临时签名地址 ---------------------------------------
 # 平台给每个静态文件返回 302 + 带 t= 和 X-Tos-Expires=600 的临时地址，URL 每次都变，
 # 浏览器 HTTP 缓存永远命中不了，结果每次打开都要重下 ~39MB wasm + ~18MB pck。
-# 这里用同源 service worker 按“内容哈希”缓存这两件：build.json 每次现取（几十字节），
-# 哈希变了就重新下，没变就直接给缓存，所以新构建永远不会被旧缓存挡住。
+# 服务 worker 在这条链路上被浏览器拒绝（脚本地址 302 时不允许注册），所以改成页面内方案：
+# 构建时把两件的 md5 直接写进 index.html，运行时给 window.fetch 打补丁，
+# 命中 IndexedDB 就直接返回字节，没命中才走网络并把结果存进去。哈希变了自然重新下。
 WASM_HASH=$(md5sum pub/index.wasm | cut -d' ' -f1)
 PCK_HASH=$(md5sum pub/index.pck | cut -d' ' -f1)
-cat > pub/build.json <<EOF
-{"wasm":"$WASM_HASH","pck":"$PCK_HASH","build":"$(date +%s)"}
-EOF
-cat > pub/sw.js <<'SWEOF'
-// 只做一件事：把大文件按内容哈希缓存在手机上，绕开带签名的临时地址。
-const TAG = 'tps-assets';
-
-self.addEventListener('install', function () { self.skipWaiting(); });
-
-self.addEventListener('activate', function (e) {
-	e.waitUntil((async function () {
-		try { await self.clients.claim(); } catch (err) {}
-		try {
-			const m = await meta();
-			const keep = [cacheName('wasm', m.wasm), cacheName('pck', m.pck)];
-			const names = await caches.keys();
-			for (const n of names) {
-				if (n.indexOf(TAG) === 0 && keep.indexOf(n) < 0) { await caches.delete(n); }
-			}
-		} catch (err) {}
-	})());
-});
-
-function cacheName(kind, hash) { return TAG + '-' + kind + '-' + hash; }
-
-async function meta() {
-	const r = await fetch('build.json', { cache: 'no-store' });
-	if (!r.ok) { throw new Error('no build.json'); }
-	return r.json();
-}
-
-self.addEventListener('fetch', function (e) {
-	let u;
-	try { u = new URL(e.request.url); } catch (err) { return; }
-	if (u.origin !== self.location.origin) { return; }
-	const name = u.pathname.split('/').pop();
-	if (name !== 'index.wasm' && name !== 'index.pck') { return; }
-	e.respondWith(serve(e.request, name, u.pathname));
-});
-
-async function serve(req, name, pathname) {
-	const kind = (name === 'index.wasm') ? 'wasm' : 'pck';
-	try {
-		const m = await meta();
-		const hash = (kind === 'wasm') ? m.wasm : m.pck;
-		const cache = await caches.open(cacheName(kind, hash));
-		const addr = self.location.origin + pathname;
-		const hit = await cache.match(addr);
-		if (hit) { return hit; }
-		const resp = await fetch(req, { cache: 'no-store' });
-		// 206 / opaque 一律不缓存，宁可下次重下也不给引擎半截文件。
-		if (resp && resp.status === 200) {
-			try { await cache.put(addr, resp.clone()); } catch (err) {}
-		}
-		return resp;
-	} catch (err) {
-		return fetch(req);
-	}
-}
-SWEOF
+export WASM_HASH PCK_HASH
 python3 - "$PWD/pub/index.html" <<'PYEOF'
-import sys
+import os, sys
 path = sys.argv[1]
 html = open(path).read()
-if 'tps-sw-register' in html:
+if 'tps-asset-cache' in html:
     raise SystemExit(0)
-snippet = """<script id="tps-sw-register">
+snippet = """<script id="tps-asset-cache">
 (function () {
-	if (!('serviceWorker' in navigator)) { return; }
-	// 入口可能是 /app/<id> 这类目录，也可能是 .../index.html；后者要退到目录再算 scope。
-	var base = location.pathname;
-	if (base.charAt(base.length - 1) !== '/') {
-		if (/\.html?$/.test(base)) { base = base.replace(/[^\/]*$/, ''); }
-		else { base += '/'; }
-	}
-	try { navigator.serviceWorker.register(base + 'sw.js', { scope: base }); } catch (e) {}
+\tvar H = { 'wasm': '__W__', 'pck': '__P__' };
+\tvar REAL_FETCH = window.fetch ? window.fetch.bind(window) : null;
+\tif (!REAL_FETCH || !window.indexedDB) { return; }
+\tvar DB = 'tps-assets', STORE = 'files', dbPromise = null;
+\tfunction db() {
+\t\tif (dbPromise) { return dbPromise; }
+\t\tdbPromise = new Promise(function (res, rej) {
+\t\t\tvar r = indexedDB.open(DB, 1);
+\t\t\tr.onupgradeneeded = function () { r.result.createObjectStore(STORE); };
+\t\t\tr.onsuccess = function () { res(r.result); };
+\t\t\tr.onerror = function () { rej(r.error); };
+\t\t}).catch(function () { return null; });
+\t\treturn dbPromise;
+\t}
+\tfunction read(key) {
+\t\treturn db().then(function (d) {
+\t\t\tif (!d) { return null; }
+\t\t\treturn new Promise(function (res, rej) {
+\t\t\t\tvar q = d.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+\t\t\t\tq.onsuccess = function () { res(q.result || null); };
+\t\t\t\tq.onerror = function () { rej(q.error); };
+\t\t\t});
+\t\t});
+\t}
+\tfunction write(key, blob) {
+\t\treturn db().then(function (d) {
+\t\t\tif (!d) { return; }
+\t\t\tvar t = d.transaction(STORE, 'readwrite');
+\t\t\tt.objectStore(STORE).put(blob, key);
+\t\t}).catch(function () {});
+\t}
+\tfunction trim(keep) {
+\t\treturn db().then(function (d) {
+\t\t\tif (!d) { return; }
+\t\t\tvar t = d.transaction(STORE, 'readwrite');
+\t\t\tvar q = t.objectStore(STORE).openCursor();
+\t\t\tq.onsuccess = function () {
+\t\t\t\tvar c = q.result;
+\t\t\t\tif (!c) { return; }
+\t\t\t\tif (!keep[c.key]) { c.delete(); }
+\t\t\t\tc.continue();
+\t\t\t};
+\t\t}).catch(function () {});
+\t}
+\tvar KEEP = {};\n\tKEEP['wasm:' + H.wasm] = 1;\n\tKEEP['pck:' + H.pck] = 1;\n\ttrim(KEEP);
+\tfunction kindOf(url) {
+\t\tvar m = /(?:^|\\/)index\\.(wasm|pck)(?:$|[?#])/.exec(String(url));
+\t\treturn m ? m[1] : null;
+\t}
+\twindow.fetch = function (input, init) {
+\t\tvar url = (typeof input === 'string') ? input : (input && input.url) || '';
+\t\tvar kind = kindOf(url);
+\t\tif (!kind || !H[kind]) { return REAL_FETCH(input, init); }
+\t\tvar key = kind + ':' + H[kind];
+\t\treturn read(key).then(function (blob) {
+\t\t\tif (blob) {
+\t\t\t\treturn new Response(blob, { status: 200, headers: {
+\t\t\t\t\t'Content-Type': kind === 'wasm' ? 'application/wasm' : 'application/octet-stream',
+\t\t\t\t} });
+\t\t\t}
+\t\t\treturn REAL_FETCH(input, init).then(function (resp) {
+\t\t\t\tif (resp && resp.ok) {
+\t\t\t\t\ttry {
+\t\t\t\t\t\tresp.clone().blob().then(function (b) { if (b.size > 1024) { write(key, b); } });
+\t\t\t\t\t} catch (e) {}
+\t\t\t\t}
+\t\t\t\treturn resp;
+\t\t\t});
+\t\t}).catch(function () { return REAL_FETCH(input, init); });
+\t};
 })();
 </script>
 """
-html = html.replace('</body>', snippet + '</body>', 1)
-if 'tps-sw-register' not in html:
-    html = html.replace('</head>', snippet + '</head>', 1)
+snippet = snippet.replace('__W__', os.environ['WASM_HASH']).replace('__P__', os.environ['PCK_HASH'])
+html = html.replace('</head>', snippet + '</head>', 1)
+if 'tps-asset-cache' not in html:
+    html = html.replace('</body>', snippet + '</body>', 1)
 open(path, 'w').write(html)
-print("断点缓存: 已注册 service worker")
+print("断点缓存: 已注入 IndexedDB 资源缓存")
 PYEOF
 
 echo "--- 体积 ---"
