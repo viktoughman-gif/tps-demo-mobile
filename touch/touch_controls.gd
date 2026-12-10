@@ -327,15 +327,21 @@ func _touch_down(index: int, pos: Vector2) -> void:
 
 
 func _can_pinch(pos: Vector2, size: Vector2) -> bool:
-	# Only on the right half, only outside a claimed UI, and never in the roller
-	# scene, where the whole screen is already claimed by the prop drag.
+	# Only on the right half, only outside a claimed UI. The roller scene keeps the
+	# look pad muted, but the pinched view is wanted there too: it refuses only while
+	# a prop drag already owns a finger.
 	if pos.x < size.x * 0.42:
 		return false
-	if roll_ui or _claims(pos):
+	if _claims(pos):
 		return false
 	var sync: Node = _sync()
 	if sync == null or not sync.has_method(&"zoom_view"):
 		return false
+	if roll_ui:
+		var roll: Node = get_tree().get_first_node_in_group(&"roll_scene")
+		if roll != null and roll.has_method(&"pinch_allowed") and not bool(roll.call(&"pinch_allowed")):
+			return false
+		return true
 	if bool(sync.get(&"look_locked")):
 		return false
 	return true

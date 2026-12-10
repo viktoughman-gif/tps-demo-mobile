@@ -154,6 +154,9 @@ var _swipe: float = 0.0
 # Only a finger that lands on a prop moves the props. Dragging empty space still turns
 # the camera, so the row never steals the look pad.
 var _grab_slot: int = -1
+# Which finger owns that grab. Without it any finger dragged across the screen moved
+# the row - the movement stick included, which is what made walking cycle the picks.
+var _grab_touch: int = -1
 var _drag_total: float = 0.0
 var _press_at: Vector2 = Vector2.ZERO
 # One step needs its shrink to finish before the next one starts; a hard flick used to
@@ -168,6 +171,16 @@ var _cycle_hold: float = 0.0
 # is released with, not a decoration.
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = 0.0
+# Track detector: the prop only turns while a finger that *started on it* is moving.
+# -1 means no finger is on the prop, so every other drag in the scene - the look pad,
+# the movement stick - leaves the angle alone.
+var _aim_grab: int = -1
+const MOUSE_GRAB: int = -2
+# Degrees of spin per pixel of finger travel. The first numbers (0.55 / 0.42) turned a
+# 100 px drag 55 degrees and read as the prop flying out of the hand; graded down so a
+# drag across half the screen is a full turn, not three.
+const AIM_SENS_X: float = 0.30
+const AIM_SENS_Y: float = 0.22
 var _aim_touch: bool = false
 var _aim_move: float = 0.0
 var _ai_angles: Array = []
@@ -1350,7 +1363,7 @@ func _show_aim_buttons() -> void:
 	if _btn_roll != null:
 		_btn_roll.visible = aiming
 	if _hint_label != null and aiming:
-		_hint_label.text = "DRAG ANYWHERE TO TURN IT  ·  TAP ROLL TO SEND IT"
+		_hint_label.text = "DRAG THE PROP TO TURN IT  ·  TAP ROLL TO SEND IT"
 	elif _hint_label != null and _state == "select":
 		_hint_label.text = "TAP < > TO PICK  ·  CONFIRM TAKES IT IN HAND"
 
@@ -1618,10 +1631,36 @@ func _aim_quat() -> Quaternion:
 
 func _aim_spin(rel: Vector2) -> void:
 	# Drag right spins it clockwise, drag up tips it away - the same hand feel as
-# grabbing the thing and turning it.
-	_aim_yaw = fposmod(_aim_yaw - rel.x * 0.55, 360.0)
-	_aim_pitch = clampf(_aim_pitch - rel.y * 0.42, -72.0, 72.0)
+	# grabbing the thing and turning it, at a rate that keeps the prop under the thumb.
+	_aim_yaw = fposmod(_aim_yaw - rel.x * AIM_SENS_X, 360.0)
+	_aim_pitch = clampf(_aim_pitch - rel.y * AIM_SENS_Y, -72.0, 72.0)
 	_aim_move += absf(rel.x) + absf(rel.y)
+
+
+func _held_screen_hit(pos: Vector2) -> bool:
+	# The one prop that is in the hand: in aim the rest of the row is invisible, so the
+	# disc here is the whole grab target. Same disc maths as the pick hit test, with a
+	# floor so the object is still grabbable when the camera is pulled far out.
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or _shelf_root == null:
+		return false
+	var holder: Node3D = _shelf_root.get_node_or_null(_armed_kind()) as Node3D
+	if holder == null or not holder.visible:
+		return false
+	var p: Vector3 = holder.global_position
+	if cam.is_position_behind(p):
+		return false
+	var c: Vector2 = cam.unproject_position(p)
+	var r3: Vector2 = cam.unproject_position(p + cam.global_transform.basis.x * (0.55 * holder.scale.x))
+	var hit_r: float = maxf(56.0, c.distance_to(r3) + 24.0)
+	return c.distance_to(pos) <= hit_r
+
+
+func pinch_allowed() -> bool:
+	# The roller scene used to take the whole screen: one finger anywhere spun the prop,
+	# so a two-finger pinch was impossible and the look pad was dead. The view can be
+	# pinched here now; it is refused only while a prop drag owns a finger.
+	return _aim_grab < 0 and _grab_touch < 0
 
 
 func _enter_aim() -> void:
@@ -1629,6 +1668,9 @@ func _enter_aim() -> void:
 	_state = "aim"
 	_aim_touch = false
 	_aim_move = 0.0
+	_aim_grab = -1
+	_grab_touch = -1
+	_grab_slot = -1
 	# Unlocked on entry: dragging has to spin the prop the moment it comes to hand.
 	# Locking happens only when the player confirms the angle.
 	_angle_locked = false
@@ -1648,6 +1690,9 @@ func _start_round() -> void:
 	_aim_pitch = 0.0
 	_aim_touch = false
 	_aim_move = 0.0
+	_aim_grab = -1
+	_grab_touch = -1
+	_grab_slot = -1
 	_angle_locked = false
 	_show_aim_buttons()
 	_end_delay = 0.0
@@ -1697,6 +1742,10 @@ func _ui_claim(pos: Vector2) -> bool:
 			return true
 	elif _state == "aim":
 		if _button_at(pos) != "":
+			return true
+		# The prop in the hand owns its own finger too: a press there must not summon
+		# the movement stick underneath the thumb that is turning it.
+		if _held_screen_hit(pos):
 			return true
 	return false
 
@@ -1881,37 +1930,31 @@ func _spawn_cpus() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	# Two gestures: a drag while holding spins the prop, a tap while holding rolls it.
-	# Which one it was is decided on release by how far the finger travelled, so a shaky
-	# thumb never launches something it was only trying to turn.
+	# Track detector, not a screen-wide pad: every gesture here is owned by the finger
+	# that landed on the thing it moves. A drag turns the prop only when that finger
+	# started on the held prop, and slides the row only when it started on a prop in
+	# the row. The movement stick carries its own index, so walking can never turn the
+	# object or cycle the picks any more.
 	if event is InputEventScreenDrag:
-		if _state == "aim":
-			_aim_spin(event.relative)
-		elif _state == "select" and _grab_slot >= 0:
-			_drag_total += absf(event.relative.x)
-			_swipe += event.relative.x
-			if absf(_swipe) > SWIPE_STEP:
-				_cycle_step(-1 if _swipe > 0.0 else 1)
-				_swipe = 0.0
+		_drag_finger(int(event.index), event.relative)
 		return
-	if event is InputEventMouseMotion and _aim_touch:
-		if _state == "aim":
-			_aim_spin(event.relative)
-		elif _state == "select" and _grab_slot >= 0:
-			_drag_total += absf(event.relative.x)
-			_swipe += event.relative.x
-			if absf(_swipe) > SWIPE_STEP:
-				_cycle_step(-1 if _swipe < 0.0 else 1)
-				_swipe = 0.0
+	if event is InputEventMouseMotion:
+		# The mouse reports motion rather than drags: it counts as one finger, and only
+		# while its button is held on the object it is turning.
+		if _aim_grab == MOUSE_GRAB or _grab_touch == MOUSE_GRAB:
+			_drag_finger(MOUSE_GRAB, event.relative)
 		return
 	var at: Vector2 = Vector2.ZERO
 	var down: bool = false
+	var finger: int = -1
 	if event is InputEventScreenTouch:
 		at = event.position
 		down = event.pressed
+		finger = int(event.index)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		at = event.position
 		down = event.pressed
+		finger = MOUSE_GRAB
 	else:
 		return
 	if _state == "select":
@@ -1919,36 +1962,62 @@ func _input(event: InputEvent) -> void:
 			_swipe = 0.0
 			_drag_total = 0.0
 			_press_at = at
-			# Grab means the finger is on a model, and a grab is decided on release: a
-			# tap still picks it, a sideways pull slides the row.
+			# Grab means this finger is on a model, and a grab is decided on release:
+			# a tap still picks it, a sideways pull slides the row.
 			_grab_slot = -1
+			_grab_touch = -1
 			if _arrow_hit(at):
 				return
-			# The centre key is live while picking: it was never consulted here, so the
-			# only way into aim was tapping the prop itself.
 			if _button_hit(at):
 				return
-			_grab_slot = _item_screen_hit(at)
+			var slot: int = _item_screen_hit(at)
 			if _ui_swallows(at):
 				return
-			if _grab_slot < 0:
+			if slot >= 0:
+				_grab_slot = slot
+				_grab_touch = finger
+			else:
 				_pick_item_at(at)
 			return
-		var was_grab: int = _grab_slot
-		_grab_slot = -1
-		if was_grab >= 0 and _drag_total < 26.0:
-			_pick_item_at(_press_at)
+		if finger == _grab_touch:
+			var was_grab: int = _grab_slot
+			_grab_slot = -1
+			_grab_touch = -1
+			if was_grab >= 0 and _drag_total < 26.0:
+				_pick_item_at(_press_at)
 		return
 	if _state == "aim":
 		if down:
-			_aim_touch = true
 			_aim_move = 0.0
-			_button_hit(at)
-		else:
+			# The key owns its press, the prop owns a press that landed on it, and
+			# anything else - the stick, the look pad - owns nothing here.
+			if _button_hit(at):
+				_aim_grab = -1
+				return
+			if _held_screen_hit(at):
+				_aim_grab = finger
+				_aim_touch = true
+			else:
+				_aim_grab = -1
+				_aim_touch = false
+			return
+		if finger == _aim_grab:
+			_aim_grab = -1
 			_aim_touch = false
 		return
-	if not down or _state != "select":
+
+
+func _drag_finger(index: int, rel: Vector2) -> void:
+	if _state == "aim":
+		if index == _aim_grab:
+			_aim_spin(rel)
 		return
+	if _state == "select" and _grab_slot >= 0 and index == _grab_touch:
+		_drag_total += absf(rel.x)
+		_swipe += rel.x
+		if absf(_swipe) > SWIPE_STEP:
+			_cycle_step(-1 if _swipe > 0.0 else 1)
+			_swipe = 0.0
 
 
 func _drop_all() -> void:
