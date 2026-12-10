@@ -130,6 +130,7 @@ func _ready() -> void:
 	visible = false
 
 
+
 func open(mode_id: String, mode_label: String) -> void:
 	_mode_id = mode_id
 	_mode_label = mode_label

@@ -34,8 +34,9 @@ const PROP_INTERVAL: float = 0.2
 # is "messages" (250 per twelve hours on ntfy.sh), not the request count, so a
 # relay is kept only while it keeps accepting our posts.
 const RELAYS: PackedStringArray = [
+	"https://ntfy.mzte.de",       # 1000000 messages / 24h - the only one that does
+	                              # not run out after two or three rooms
 	"https://ntfy.envs.net",      # 17280 messages / 12h
-	"https://ntfy.mzte.de",       # 1000000 messages / 24h
 	"https://ntfy.sh",            # last resort: 250 messages / 12h
 ]
 var RELAY: String = RELAYS[0]
@@ -45,11 +46,14 @@ const ROOM_ALPHABET: String = "0123456789"
 const WAIT_SECONDS: int = 150
 const ROOM_TTL: int = 90
 const STUN_SERVERS: Array = [
-	"stun:stun.l.google.com:19302",
-	"stun:stun1.l.google.com:19302",
+	# Google's STUN is blocked on Chinese mobile networks, so gathering used to
+	# stall there while the peer waited for a mapped address it would never get.
+	"stun:stun.miwifi.com:3478",
+	"stun:stun.chat.bilibili.com:3478",
 	"stun:stun.cloudflare.com:3478",
 ]
 
+var dbg: bool = false
 var role: String = "off"          # off / host / client
 var transport: String = "none"    # none / webrtc / enet
 var mode_id: String = ""
@@ -160,7 +164,7 @@ func diag_tail() -> String:
 
 func _ready() -> void:
 	_post = HTTPRequest.new()
-	_post.timeout = 7.0
+	_post.timeout = 4.0
 	_post.request_completed.connect(_on_post_done)
 	add_child(_post)
 	_poll = HTTPRequest.new()
@@ -236,6 +240,8 @@ func _ready() -> void:
 		t.start()
 
 
+	_autotest()
+
 func _debug_dump() -> void:
 	if _local_player != null and is_instance_valid(_local_player):
 		print("[net] local id=%d pos=%s peers=%s" % [local_id, str(_local_player.global_position.snapped(Vector3.ONE * 0.1)), str(multiplayer.get_peers())])
@@ -302,6 +308,7 @@ func start_join(code: String = "", password: String = "", mode: String = "") -> 
 
 
 func reset() -> void:
+	_fast_polls = 0
 	if role == "client" and own_tag != "" and room_code.length() >= 6:
 		# Tell the host to release the slot before the connection dies, otherwise a
 		# quick leave-and-rejoin runs into a slot the transport still thinks is busy.
@@ -575,6 +582,7 @@ func _on_join(tag: String) -> void:
 	_links[tag] = {"conn": conn, "id": pid, "sdp": "", "cands": [], "due": 0.0,
 		"sent": false, "born": Time.get_ticks_msec() / 1000.0}
 	status.emit("PLAYER JOINING  ·  %d/%d" % [_links.size() + 1, MAX_PLAYERS])
+	_publish_roster()
 	_deadline = int(Time.get_unix_time_from_system()) + WAIT_SECONDS
 	conn.create_offer()
 
@@ -592,7 +600,7 @@ func _on_local_description(type: String, sdp: String, tag: String) -> void:
 		if c != null:
 			c.set_local_description("offer", sdp)
 		l["sdp"] = sdp
-		l["due"] = now + 1500.0
+		l["due"] = now + 300.0
 	else:
 		if _conn != null:
 			_conn.set_local_description("answer", sdp)
@@ -731,7 +739,7 @@ func _rebuild_post() -> void:
 		_post.cancel_request()
 		_post.queue_free()
 	_post = HTTPRequest.new()
-	_post.timeout = 7.0
+	_post.timeout = 4.0
 	_post.request_completed.connect(_on_post_done)
 	add_child(_post)
 	_post_at = 0.0
@@ -997,6 +1005,12 @@ func _tick_join_watch() -> void:
 	# or twice and then says so.
 	if role != "client" or joined_flag:
 		return
+	if _await_handover:
+		if Time.get_ticks_msec() / 1000.0 > _handover_deadline:
+			_await_handover = false
+			migrate_note = "MIGRATE no new host appeared"
+			failed.emit("HOST LEFT  ·  NO TAKE-OVER")
+		return
 	if _connect_watch > 0.0:
 		# Answer is out but the peer never came up: report the real ICE state so a
 		# screenshot says whether it is still checking or actually failed.
@@ -1092,7 +1106,7 @@ func _flush_outbox() -> void:
 			_rebuild_post()
 		return
 	var now: float = Time.get_ticks_msec() / 1000.0
-	if now < _post_block_at or now - _post_at < 1.1:
+	if now < _post_block_at or now - _post_at < 0.25:
 		return
 	_post_at = now
 	var body: String = str(_outbox[0])
@@ -1124,6 +1138,12 @@ func _on_post_done(_result: int, code: int, _headers: PackedStringArray, _body: 
 	if _refuse_n >= 2:
 		relay_switch("post %d" % code)
 	var wait: float = minf(1.2 * float(_refuse_n), 9.0)
+	for h in _headers:
+		var kv: PackedStringArray = str(h).split(":", true, 1)
+		if kv.size() == 2 and kv[0].strip_edges().to_lower() == "retry-after":
+			var ra: float = float(kv[1].strip_edges())
+			if ra > 0.0:
+				wait = minf(maxf(wait, ra), 30.0)
 	_post_block_at = Time.get_ticks_msec() / 1000.0 + wait
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] post refused %d, back off %.1fs (%d in a row)" % [code, wait, _refuse_n])
@@ -1158,7 +1178,15 @@ func _tick_poll() -> void:
 	# the advert that makes the room visible. Thirty seconds while the line is
 	# open, ten while it is down: still inside the budget with a guest on the
 	# same public IP, and the knock is answered by the push channel anyway.
-	_poll_at = now + (30.0 if ws_live else 10.0)
+	# The push channel can look OPEN and still deliver nothing (seen on phones in
+	# CN: frames only arrive on the next poll). During a handshake the answer must
+	# not wait half a minute for that, so poll fast until the link is up.
+	var handshake: bool = (role != "host" and not joined_flag) or (role == "host" and _links.size() > 0)
+	if handshake and _fast_polls < 8:
+		_fast_polls += 1
+		_poll_at = now + 2.0
+	else:
+		_poll_at = now + (30.0 if ws_live else 6.0)
 	if OS.has_environment("NET_DEBUG"):
 		print("[net] poll ask since=%d role=%s" % [_since, role])
 	var url: String = RELAY + "/" + _topic() + "/json?poll=1&since=" + str(_since)
@@ -1208,8 +1236,22 @@ func _net_msg(payload: String, t: int = 0) -> void:
 	if parts.size() < 2:
 		return
 	var kind: String = parts[0]
-	if OS.has_environment("NET_DEBUG"):
-		print("[net] %s saw %s" % [role, payload.substr(0, 24)])
+	if dbg or OS.has_environment("NET_DEBUG"):
+		print("[net] %s saw %s" % [role, payload.substr(0, 28)])
+	if kind == "roster" and parts.size() >= 2:
+		# The room census, so a survivor knows who may take the seat when the
+		# host vanishes. Only the host sends it, so guests just record it.
+		if role == "client":
+			_roster.clear()
+			for tagname in parts[1].split(",", false):
+				if str(tagname) != "":
+					_roster.append(str(tagname))
+		return
+	if kind == "handover" and parts.size() >= 3:
+		# The successor opened a new room and told the old one where it is.
+		if role == "client" and str(parts[2]) != own_tag:
+			_takeover_join(parts[1])
+		return
 	if role == "host":
 		if kind == "join":
 			# A knock is proof there is a guest looking for us: renew the advert
@@ -1315,6 +1357,7 @@ func _drop_link(tag: String) -> void:
 		_rtc.remove_peer(int(l.get("id", 0)))
 	if gone > 0:
 		_broadcast_peer_gone(gone)
+	_publish_roster()
 
 
 func _pack(blob: Dictionary) -> String:
@@ -1352,6 +1395,12 @@ func scan_rooms(on: bool) -> void:
 	_scanning = true
 	_lobby_since = int(Time.get_unix_time_from_system()) - ROOM_TTL
 	_lobby_at = 0.0
+	# Walking into the lobby used to inherit whatever request the previous screen
+	# left in flight, and an eight second cadence on top of that read as "the
+	# board is empty for a while". Cancel it and read the board at once.
+	if _lobby_get != null and _lobby_get.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_lobby_get.cancel_request()
+	_lobby_force = true
 	# A tap on refresh (or walking into the lobby) is an event: read the board
 	# now, over HTTP, whatever the socket thinks of itself. History is cached for
 	# twelve hours by the relay, so one read always returns every live room.
@@ -1436,7 +1485,10 @@ func _tick_lobby(delta: float) -> void:
 		_lobby_force = false
 		_lobby_at = now + 8.0
 	else:
-		_lobby_at = now + (1.0e6 if lob_ws else 8.0)
+		# Trusting the push socket with "never poll again" left the board frozen
+		# whenever the socket looked open but delivered nothing, which is exactly
+		# what happens on phones here. Keep a slow read underneath it instead.
+		_lobby_at = now + (12.0 if lob_ws else 8.0)
 	_lget_issued_at = now
 	_lobby_get.request(RELAY + "/" + LOBBY_TOPIC + "/json?poll=1&since=" + str(_lobby_since), PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1567,7 +1619,12 @@ var _rooms_visible: bool = false
 var _scanning: bool = false
 var _rooms: Dictionary = {}      # code -> {code, mode, count, locked, t}
 var _ws: WebSocketPeer = null    # live signal line (wss), replaces slow polling
-var _ws_kind: String = ""         # "topic" or "lobby"
+var _ws_kind: String = ""
+var _fast_polls: int = 0         # quick-poll budget spent on this handshake
+var migrate_note: String = ""   # dev HUD: what host hand-over is doing right now
+var _roster: Array = []          # guest: tags the host said are in the room
+var _await_handover: bool = false
+var _handover_deadline: float = 0.0
 var _ws_retry_at: float = 0.0
 var _ws_tries: int = 0
 var _ws_issued_at: float = 0.0
@@ -1644,12 +1701,88 @@ func _on_peer_disconnected(id: int) -> void:
 var _rejoin_left: int = 3
 
 
+func _successor_tag() -> String:
+	# Deterministic election: the smallest tag in the census takes the seat, so
+	# two survivors never race for it.
+	var best: String = ""
+	for t in _roster:
+		if best == "" or str(t) < best:
+			best = str(t)
+	return best
+
+
+func _publish_roster() -> void:
+	if role != "host" or room_code == "":
+		return
+	var tags: Array[String] = []
+	for t in _links.keys():
+		tags.append(str(t))
+	tags.sort()
+	if tags.is_empty():
+		return
+	_publish_raw("roster|" + ",".join(tags))
+
+
+func _post_topic(topic: String, body: String) -> void:
+	if _adpost == null or _adpost.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	_adpost.request(RELAY + "/" + topic, PackedStringArray(["Content-Type: text/plain"]), HTTPClient.METHOD_POST, body)
+
+
+func _migrate_now() -> void:
+	var succ: String = _successor_tag()
+	if succ == own_tag:
+		_become_host()
+		return
+	# Someone else takes the seat: keep listening on the old room for its
+	# hand-over note instead of walking back into a dead room.
+	_await_handover = true
+	_handover_deadline = Time.get_ticks_msec() / 1000.0 + 15.0
+	_poll_active = true
+	_deadline = int(Time.get_unix_time_from_system()) + 60
+	_host_gone_flag = true
+	migrate_note = "MIGRATE host left · %dp · waiting new host" % _roster.size()
+	print("[migrate] waiting, roster=%s succ=%s" % [str(_roster), succ])
+	status.emit("HOST LEFT  ·  TAKING OVER...")
+
+
+func _become_host() -> void:
+	var old_code: String = room_code
+	var old_tag: String = own_tag
+	var old_pw: String = join_password
+	var old_mode: String = mode_id
+	var n: int = _roster.size()
+	_await_handover = false
+	_host_gone_flag = true
+	start_host(old_mode, old_pw)
+	if room_code == "":
+		return
+	_post_topic("tps2p-" + old_code.to_lower(), "handover|%s|%s" % [room_code, old_tag])
+	_roster.clear()
+	migrate_note = "MIGRATE host left · %dp · you are host" % maxi(2, n)
+	print("[migrate] became host room=%s old=%s" % [room_code, old_code])
+	status.emit("YOU ARE THE HOST NOW  ·  ROOM %s" % room_code)
+
+
+func _takeover_join(code: String) -> void:
+	# A fresh room, so the census from the dead one is dropped with it.
+	_await_handover = false
+	_roster.clear()
+	migrate_note = "MIGRATE joining new host %s" % code
+	print("[migrate] following handover to %s" % code)
+	status.emit("HOST CHANGED  ·  JOINING %s" % code)
+	start_join(code, "")
+
+
 func _host_gone() -> void:
 	# A WebRTC channel that drops mid-match used to end the session: the guest went
 	# solo while the host was still playing. The room code is still known, so try to
 	# walk back into the same room first and only fall back to solo when that fails
 	# three times.
 	if _host_gone_flag:
+		return
+	if role == "client" and _roster.size() >= 1 and not _await_handover:
+		_migrate_now()
 		return
 	var code: String = room_code
 	var pw: String = join_password
@@ -1791,14 +1924,15 @@ func signal_state() -> String:
 			rtc = " h%d/c%d" % [int((c as WebRTCPeerConnection).get_connection_state()), (l.get("cands", []) as Array).size()]
 	elif role == "client" and _conn != null:
 		rtc = " g%d/c%d" % [int(_conn.get_connection_state()), _cands.size()]
+	var rel: String = "R%d" % (relay_i + 1)
 	if _ws == null:
-		return "HTTP" + rtc
+		return "HTTP" + rel + rtc
 	var st: int = _ws.get_ready_state()
 	if st == WebSocketPeer.STATE_OPEN:
-		return "LIVE" + rtc
+		return "LIVE" + rel + rtc
 	if st == WebSocketPeer.STATE_CONNECTING:
-		return "CONN"
-	return "RETRY"
+		return "CONN" + rel + rtc
+	return "RETRY" + rel
 
 
 func _pose_aim(body: Node3D, id: int, aim: bool, pitch: float) -> void:
@@ -2411,3 +2545,39 @@ func status_text() -> String:
 	if role == "host":
 		return "HOST %d/%d" % [player_count(), MAX_PLAYERS]
 	return "CLIENT"
+
+
+# --- 临时自测：web 下 ?auto=host / ?auto=join&code=XXXXXX&cycle=N ---
+func _autotest() -> void:
+	if not OS.has_feature("web"):
+		return
+	var q: String = str(JavaScriptBridge.eval("window.location.search", true))
+	if not "auto=" in q:
+		return
+	dbg = true
+	await get_tree().create_timer(2.0).timeout
+	if "auto=host" in q:
+		start_host("demo-scene-2", "")
+		await get_tree().create_timer(0.5).timeout
+		print("AUTOCODE ", room_code)
+		for i in 10:
+			await get_tree().create_timer(2.0).timeout
+			print("AUTOHOST ", room_code, " ", signal_state(), " n=", player_count())
+	elif "auto=join" in q:
+		var code: String = ""
+		var ci: int = q.find("code=")
+		if ci >= 0:
+			code = q.substr(ci + 5, 6)
+		var cyc: int = 1
+		var yi: int = q.find("cycle=")
+		if yi >= 0:
+			cyc = int(q.substr(yi + 6, 1))
+		for n in range(maxi(cyc, 1)):
+			print("AUTOJOIN ", n, " code=", code)
+			start_join(code, "", "demo-scene-2")
+			for t in 22:
+				await get_tree().create_timer(1.0).timeout
+				print("AUTOSTATE ", n, " ", signal_state(), " joined=", joined_flag)
+			print("AUTOLEAVE ", n)
+			reset()
+			await get_tree().create_timer(6.0).timeout

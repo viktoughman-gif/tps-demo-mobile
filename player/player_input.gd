@@ -160,6 +160,27 @@ const FP_FAR: float = 80.0
 const TP_NEAR: float = 0.05
 const TP_FAR: float = 300.0
 
+# --- Continuous view distance -------------------------------------------------
+# Pinch (mobile) and the wheel (desktop) drive one axis: 0 is the demo's normal
+# third-person boom, positive pulls the camera in until the eye takes over, and
+# negative pushes it out. The boom is eased towards that value instead of being
+# set, so the handover happens on top of a boom that is already almost at the
+# head, which is what makes the switch read as one motion instead of a cut.
+const VIEW_BASE: float = 2.4
+const VIEW_NEAR: float = 1.05
+const VIEW_FAR: float = 4.2
+# How fast the boom follows the axis (per second). Fast enough to keep up with a
+# pinch, slow enough that the toggle's one-step reset does not snap the picture.
+const VIEW_EASE: float = 14.0
+# Axis value that hands the view to the eye, and the one that hands it back.
+# The gap is deliberate hysteresis: without it a thumb resting on the threshold
+# would flip the view back and forth.
+const VIEW_IN_AT: float = 0.86
+const VIEW_OUT_AT: float = 0.55
+const WHEEL_STEP: float = 0.10
+# -1 fully pushed out, 0 default boom, 1 eye.
+var view_zoom: float = 0.0
+
 # Camera and effects
 @export var camera_animation: AnimationPlayer
 @export var crosshair: TextureRect
@@ -251,6 +272,7 @@ func _process(delta: float) -> void:
 	if not cam_yield and not first_person and not _fp_exiting and camera_camera != null and not camera_camera.is_current():
 		camera_camera.make_current()
 	_update_recoil(delta)
+	_update_view_axis(delta)
 	motion = Vector2(
 			Input.get_action_strength(&"move_right") - Input.get_action_strength(&"move_left"),
 			Input.get_action_strength(&"move_back") - Input.get_action_strength(&"move_forward"))
@@ -353,6 +375,56 @@ func _process(delta: float) -> void:
 
 func _spring_arm() -> SpringArm3D:
 	return camera_rot.get_node_or_null("SpringArm3D") as SpringArm3D
+
+
+func zoom_view(amount: float) -> void:
+	# Fed by the touch layer (pinch) and by the wheel. Only the value is moved
+	# here; the boom and the eye handover follow in _update_view_axis, once per
+	# frame, so a burst of drag events can never toggle the view twice.
+	if not _owned or amount == 0.0:
+		return
+	view_zoom = clampf(view_zoom + amount, -1.0, 1.0)
+
+
+func view_zoom_value() -> float:
+	return view_zoom
+
+
+func replace_view_zoom(t: float) -> void:
+	view_zoom = clampf(t, -1.0, 1.0)
+
+
+func _view_busy() -> bool:
+	# The fly in/out is a tween; while it runs, or while the exit flight owns the
+	# camera, another toggle would fight it and end in a half-flown view.
+	if _fp_exiting:
+		return true
+	return _view_tween != null and _view_tween.is_valid() and _view_tween.is_running()
+
+
+func _update_view_axis(delta: float) -> void:
+	var arm: SpringArm3D = _spring_arm()
+	if arm == null:
+		return
+	var target: float = VIEW_BASE
+	if view_zoom > 0.0:
+		target = lerpf(VIEW_BASE, VIEW_NEAR, view_zoom)
+	elif view_zoom < 0.0:
+		target = lerpf(VIEW_BASE, VIEW_FAR, -view_zoom)
+	# Rate limited follow, not assignment: the pinch moves the axis in small
+	# steps but the toggles reset it in one go, and both have to look continuous.
+	arm.spring_length = lerpf(arm.spring_length, target, clampf(delta * VIEW_EASE, 0.0, 1.0))
+	if _view_busy():
+		return
+	# Hysteresis: enter high, leave low, so a thumb sitting on the threshold
+	# cannot flip the view every other frame.
+	if first_person:
+		if view_zoom <= VIEW_OUT_AT and not toggle_first_person():
+			# A body without a rig cannot hand the view back; drop the axis so the
+			# failed toggle is not retried every frame.
+			view_zoom = 0.0
+	elif view_zoom >= VIEW_IN_AT and not toggle_first_person():
+		view_zoom = 0.0
 
 
 func _ensure_fp_camera() -> Camera3D:
@@ -869,6 +941,9 @@ func toggle_first_person() -> bool:
 				# Hand the crosshair back to the rig animation's own control.
 				crosshair.self_modulate.a = 1.0 if aiming else 0.0
 		)
+		# Handing the view back means the boom is the normal demo distance again,
+		# whatever the pinch had it at.
+		view_zoom = 0.0
 		fp.near = FP_NEAR
 		fp.far = FP_FAR
 		return false
@@ -903,6 +978,9 @@ func toggle_first_person() -> bool:
 	fp.global_position = camera_camera.global_position
 	_fp_blend = 0.0
 	first_person = true
+	# The axis sits at the eye end while the eye owns the view, so the first pinch
+	# out starts from the top of the travel instead of jumping to it.
+	view_zoom = 1.0
 	_run_fp_tween(1.0, Callable())
 	return true
 
@@ -956,6 +1034,13 @@ func _input(input_event: InputEvent) -> void:
 		# what PUBG/Fortnite use for the same switch.
 		toggle_first_person()
 		return
+	if input_event is InputEventMouseButton:
+		# Desktop equivalent of the pinch: wheel up pulls in, wheel down pushes out.
+		# It drives the same axis, so the handover behaves identically.
+		var mb: InputEventMouseButton = input_event as InputEventMouseButton
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			zoom_view(WHEEL_STEP if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -WHEEL_STEP)
+			return
 	if input_event is InputEventMouseMotion:
 		# On a touch device the mouse events are synthetic (emulated from touch),
 		# so they would rotate the camera while the stick is being dragged.

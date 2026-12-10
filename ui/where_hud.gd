@@ -6,6 +6,10 @@ extends Control
 # and states the scene, the body this peer owns, and the camera that currently
 # holds the viewport - position, direction, and the node name.
 
+# 开发期的整套绿字读数（场景/网络/相机/接管提示）。正式发布前把它改成 false，
+# 整块一起消失，不需要逐行删代码。
+const DEV_HUD: bool = true
+
 var _label: Label = null
 var _t: float = 0.0
 
@@ -28,44 +32,30 @@ func _process(delta: float) -> void:
 	if _t < 0.4:
 		return
 	_t = 0.0
+	if not DEV_HUD:
+		_label.text = ""
+		return
 	_label.text = _report()
 
 
 func _report() -> String:
+	# Kept deliberately short: build id, net identity, player count, HP table.
+	# Camera/scene/boot traces were useful while chasing the desktop camera bug
+	# and are gone now that it is fixed - they only crowded the screen.
 	var lines: Array[String] = []
-	var scene: Node = get_tree().current_scene
-	lines.append("SCN %s" % (scene.name if scene != null else "?"))
-	var n0: Node = get_node_or_null("/root/Net")
-	if n0 != null:
-		lines.append("BUILD %s" % str(n0.get("BUILD")))
 	var net: Node = get_node_or_null("/root/Net")
 	if net != null:
-		var body: Variant = net.get("_local_player")
-		var body_txt: String = "none"
-		if body != null and is_instance_valid(body):
-			var b: Node3D = body
-			body_txt = "%s@(%.1f %.1f %.1f) pid=%d" % [b.name, b.global_position.x, b.global_position.y, b.global_position.z, int(b.get("player_id"))]
-		lines.append("NET id=%d slot=%d %s joined=%s body=%s" % [int(net.get("local_id")), int(net.get("my_slot")), str(net.get("transport")), str(net.get("joined_flag")), body_txt])
-		var stage: Variant = net.get("_stage")
-		lines.append("STAGE %s" % (str(stage.name) if stage != null and is_instance_valid(stage) else "none"))
-	var vp: Viewport = get_viewport()
-	var cam: Camera3D = vp.get_camera_3d()
-	if cam == null:
-		lines.append("CAM none")
-	else:
-		var path: String = str(vp.get_camera_3d().get_path())
-		var fwd: Vector3 = -cam.global_transform.basis.z
-		lines.append("CAM %s" % cam.name)
-		lines.append("   pos=(%.1f %.1f %.1f) fwd=(%.2f %.2f %.2f)" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z])
-		lines.append("   %s" % path)
-	var hp_net: Node = get_node_or_null("/root/Net")
-	if hp_net != null:
-		var table: Variant = hp_net.get("_hp")
+		lines.append("BUILD %s" % str(net.get("BUILD")))
+		var tagged: bool = str(net.get("own_tag")) != ""
+		lines.append("NET id=%d %s %dp %s" % [int(net.get("local_id")), str(net.get("transport")).to_lower(),
+			int(net.call("player_count")), "joined" if bool(net.get("joined_flag")) else ("handshake" if tagged else "idle")])
+		var note: String = str(net.get("migrate_note"))
+		if note != "":
+			lines.append(note)
+		var table: Variant = net.get("_hp")
 		if table is Dictionary and (table as Dictionary).size() > 0:
-			lines.append("HP %s" % str(table))
-	var net2: Node = get_node_or_null("/root/Net")
-	if net2 != null:
-		var boot: Variant = net2.get("boot_log")
-		if boot is Array and boot.size() > 0:
-			lines.append("BOOT " + " > ".join(PackedStringArray(boot).slice(max(0, boot.size() - 5))))
+			var bits: Array[String] = []
+			for k in (table as Dictionary).keys():
+				bits.append("%s:%d" % [str(k), int((table as Dictionary)[k])])
+			lines.append("HP " + " ".join(bits))
 	return "\n".join(lines)

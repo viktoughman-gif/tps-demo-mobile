@@ -28,6 +28,14 @@ var _menu_touch: int = -1
 var _view_touch: int = -1
 var _view: Rect2 = Rect2()
 
+# Pinch on the look side drives the camera distance: spread the fingers to pull
+# in (all the way to the eye), pinch them together to push back out. This is the
+# Roblox gesture - the view is a distance, not a button. While it runs the look
+# drag is muted, otherwise the same fingers would swing the view sideways.
+const PINCH_GAIN: float = 2.8
+var _pinch_ids: Array = []
+var _pinch_dist: float = 0.0
+
 var _fire: Dictionary = {}
 var _jump: Dictionary = {}
 var _aim: Dictionary = {}
@@ -98,13 +106,25 @@ func _layout() -> void:
 		_draw_node.queue_redraw()
 
 
+func _row_scene() -> bool:
+	# The row scene raises a flag on entry and lowers it on exit; if that lowering is
+	# missed the stick and the fire button stay suppressed everywhere. Reading the
+	# group instead is self-healing: no flag can be left behind.
+	return get_tree().get_nodes_in_group(&"roll_scene").size() > 0
+
+
 func _process(delta: float) -> void:
+	roll_ui = _row_scene()
 	if _aim_on and (not _key_active("aim") or roll_ui):
 		_aim_on = false
 		Input.action_release(&"aim")
 	# 0.11 s in, 0.16 s out: fast enough to feel like it is already there, slow enough
 	# that the eye registers a fade instead of a jump cut.
-	var want_vis: float = 1.0 if _stick_touch != -1 else 0.0
+	# Row scene: no walking, so the stick is hidden there rather than left on screen
+	# as a control that does nothing. It is hidden, never zeroed - writing into the
+	# shared stick state was what killed movement in every other scene once the flag
+	# was left set.
+	var want_vis: float = 0.0 if roll_ui else (1.0 if _stick_touch != -1 else 0.0)
 	var vis_k: float = 9.0 if want_vis > _stick_vis else 6.0
 	_stick_vis = move_toward(_stick_vis, want_vis, vis_k * delta)
 	if _hint_time > 0.0:
@@ -301,6 +321,70 @@ func _touch_down(index: int, pos: Vector2) -> void:
 	elif _look_touch == -1:
 		_look_touch = index
 		_hint_time = 0.0
+	elif _can_pinch(pos, size):
+		# Second finger on the look side: that is a pinch, not a look drag.
+		_begin_pinch(_look_touch, index)
+
+
+func _can_pinch(pos: Vector2, size: Vector2) -> bool:
+	# Only on the right half, only outside a claimed UI, and never in the roller
+	# scene, where the whole screen is already claimed by the prop drag.
+	if pos.x < size.x * 0.42:
+		return false
+	if roll_ui or _claims(pos):
+		return false
+	var sync: Node = _sync()
+	if sync == null or not sync.has_method(&"zoom_view"):
+		return false
+	if bool(sync.get(&"look_locked")):
+		return false
+	return true
+
+
+func _begin_pinch(a: int, b: int) -> void:
+	_pinch_ids = [a, b]
+	_pinch_dist = _pinch_distance()
+	# The finger that was turning the view is half of the pinch now; handing the
+	# look back happens on release, not here.
+	_look_touch = -1
+
+
+func _pinch_distance() -> float:
+	if _pinch_ids.size() < 2:
+		return 0.0
+	var a: Vector2 = _finger_pos.get(_pinch_ids[0], Vector2.ZERO)
+	var b: Vector2 = _finger_pos.get(_pinch_ids[1], Vector2.ZERO)
+	return a.distance_to(b)
+
+
+func _pinch_drag(index: int, size: Vector2) -> void:
+	var dist: float = _pinch_distance()
+	if dist <= 1.0:
+		return
+	# Normalised by the short side of the screen so the same gesture covers the
+	# same fraction of the travel on a phone and on a tablet.
+	var travel: float = (dist - _pinch_dist) / maxf(minf(size.x, size.y), 1.0)
+	_pinch_dist = dist
+	var sync: Node = _sync()
+	if sync != null and sync.has_method(&"zoom_view"):
+		sync.call(&"zoom_view", travel * PINCH_GAIN)
+
+
+func _end_pinch(index: int) -> bool:
+	if not _pinch_ids.has(index):
+		return false
+	_pinch_ids.erase(index)
+	_pinch_dist = 0.0
+	if _pinch_ids.size() == 1:
+		# One finger left: it takes the look back, so the thumb keeps turning the
+		# view after a pinch instead of going dead until it is lifted.
+		_look_touch = int(_pinch_ids[0])
+		_pinch_ids.clear()
+		_pinch_dist = 0.0
+		return true
+	_pinch_ids.clear()
+	_look_touch = -1
+	return true
 
 
 func _claims(pos: Vector2) -> bool:
@@ -347,6 +431,9 @@ func _touch_drag(index: int, pos: Vector2) -> void:
 	if _button_touches.has(index):
 		return
 	var size: Vector2 = get_viewport().get_visible_rect().size
+	if _pinch_ids.has(index):
+		_pinch_drag(index, size)
+		return
 	if index == _stick_touch:
 		# The stick only follows the finger that started it, and only inside
 		# the left half of the screen.
@@ -370,6 +457,8 @@ func _touch_drag(index: int, pos: Vector2) -> void:
 
 func _touch_up(index: int) -> void:
 	_finger_pos.erase(index)
+	if _end_pinch(index):
+		return
 	if index == _menu_touch:
 		_menu_touch = -1
 		return
@@ -406,6 +495,8 @@ func release_all() -> void:
 	_stick_vec = Vector2.ZERO
 	_fire_touch = -1
 	_aim_on = false
+	_pinch_ids.clear()
+	_pinch_dist = 0.0
 	_apply_stick()
 	for action in [&"aim", &"shoot", &"jump"]:
 		if Input.is_action_pressed(action):

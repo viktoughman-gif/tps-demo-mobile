@@ -22,6 +22,8 @@ buses/default_bus_layout="uid://vtdn63d3ksc2"
 
 [autoload]
 
+UiClickFx="*res://ui/ui_click_fx.gd"
+
 
 
 Settings="*res://menu/settings.gd"

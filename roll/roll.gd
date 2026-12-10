@@ -137,6 +137,9 @@ const SWIPE_STEP: float = 46.0
 # On-screen width of the row arrows, in pixels: the same number at every distance,
 # which is what makes them behave like a billboard button and not like a prop.
 const ARROW_PX: float = 104.0
+# Big action key width, and the gap between it and the arrow keys.
+const CENTER_KEY_W: float = 400.0
+const ARROW_GAP: float = 18.0
 var _cue_t: float = 0.0
 var _cue_body: RigidBody3D = null
 var _cue_vis: Node3D = null
@@ -156,6 +159,10 @@ var _press_at: Vector2 = Vector2.ZERO
 # One step needs its shrink to finish before the next one starts; a hard flick used to
 # queue three steps and teleport the row mid-animation.
 var _cycle_hold: float = 0.0
+# A key press that changes state hides the key it came from, which killed the
+# bounce mid-tween and read as a dead snap. Hold the action briefly so the button
+# finishes its animation first.
+
 # Holding the prop before the drop: yaw spins it on the spot, pitch tips it forward, so
 # a box can start on an edge and a drum can start on its rim. The angle is what the body
 # is released with, not a decoration.
@@ -1192,22 +1199,19 @@ func _build_world_arrows() -> void:
 	for dir in [-1, 1]:
 		var w: float = 118.0
 		var h: float = 116.0
-		var margin: float = 28.0
 		var box: Panel = Panel.new()
 		box.name = "ArrowL" if dir < 0 else "ArrowR"
 		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		box.anchor_top = 1.0
 		box.anchor_bottom = 1.0
-		if dir < 0:
-			box.anchor_left = 0.0
-			box.anchor_right = 0.0
-			box.offset_left = margin
-			box.offset_right = margin + w
-		else:
-			box.anchor_left = 1.0
-			box.anchor_right = 1.0
-			box.offset_left = -margin - w
-			box.offset_right = -margin
+		# Flanking the action key, not hugging the screen edges: at the edges the
+		# thumbs have to travel past the whole button row to reach them. Anchored to
+		# the centre, so the bracket stays welded to the big key at any width.
+		box.anchor_left = 0.5
+		box.anchor_right = 0.5
+		var dx: float = float(dir) * (CENTER_KEY_W * 0.5 + ARROW_GAP + w * 0.5)
+		box.offset_left = dx - w * 0.5
+		box.offset_right = dx + w * 0.5
 		box.offset_top = -236.0 - h
 		box.offset_bottom = -236.0
 		var sb: StyleBoxFlat = StyleBoxFlat.new()
@@ -1299,37 +1303,56 @@ func _button_at(pos: Vector2) -> String:
 func _button_hit(pos: Vector2) -> bool:
 	# Two explicit steps instead of one guess: lock the angle, then send it. A finger
 	# lifted after turning the prop must never be mistaken for "go".
+	# One key. Picking the prop was the confirm; the angle is whatever the drag
+	# left behind, and this sends it. A separate "set angle" then "roll" pair made
+	# every turn three taps.
 	for pair in [[_btn_lock, "lock"], [_btn_edit, "edit"], [_btn_roll, "roll"]]:
 		var panel: Panel = pair[0]
 		if panel == null or not panel.visible:
 			continue
 		if not panel.get_global_rect().grow(12.0).has_point(pos):
 			continue
+		var fx: Node = get_node_or_null("/root/UiClickFx")
+		var tw: Variant = null
+		if fx != null:
+			fx.call("tick")
+			tw = fx.call("bounce", panel)
 		if str(pair[1]) == "lock":
-			_angle_locked = true
-			_reveal_picks()
-			_show_aim_buttons()
-			_update_hud()
-		elif str(pair[1]) == "edit":
-			_angle_locked = false
-			_show_aim_buttons()
-			_update_hud()
-		else:
-			_launch()
+			# Only ever the pick-step confirm: one press and the prop is in hand.
+			if _state == "select":
+				_act_after(tw, "confirm")
+		elif str(pair[1]) == "roll":
+			_act_after(tw, "roll")
 		return true
 	return false
 
 
+func _act_after(tw: Variant, act: String) -> void:
+	# Event-driven, not a stopwatch: the state change waits for the key's own bounce
+	# to report finished, so the button can never be hidden mid-animation however
+	# long that animation happens to be.
+	if tw is Tween and is_instance_valid(tw):
+		await (tw as Tween).finished
+	if act == "confirm" and _state == "select":
+		_enter_aim()
+	elif act == "roll" and _state == "aim":
+		_launch()
+
+
 func _show_aim_buttons() -> void:
 	var aiming: bool = _state == "aim"
+	# CONFIRM doubles as the pick key: choosing with the arrows already says which
+	# prop you want, so tapping the model first was a step nobody asked for.
 	if _btn_lock != null:
-		_btn_lock.visible = aiming and not _angle_locked
-	if _btn_roll != null:
-		_btn_roll.visible = aiming and _angle_locked
+		_btn_lock.visible = _state == "select"
 	if _btn_edit != null:
-		_btn_edit.visible = aiming and _angle_locked
+		_btn_edit.visible = false
+	if _btn_roll != null:
+		_btn_roll.visible = aiming
 	if _hint_label != null and aiming:
-		_hint_label.text = ("ANGLE LOCKED  ·  TAP ROLL TO SEND IT" if _angle_locked else "DRAG TO SPIN IT  ·  SET ANGLE WHEN IT SITS RIGHT")
+		_hint_label.text = "DRAG ANYWHERE TO TURN IT  ·  TAP ROLL TO SEND IT"
+	elif _hint_label != null and _state == "select":
+		_hint_label.text = "TAP < > TO PICK  ·  CONFIRM TAKES IT IN HAND"
 
 
 func _cycle_step(dir: int) -> bool:
@@ -1379,6 +1402,10 @@ func _arrow_hit(pos: Vector2) -> bool:
 					_pop_l = 1.0
 				else:
 					_pop_r = 1.0
+				var fx: Node = get_node_or_null("/root/UiClickFx")
+				if fx != null:
+					fx.call("tick")
+					fx.call("bounce", node, 0.9)
 			return true
 	return false
 
@@ -1516,9 +1543,9 @@ func _build_hud() -> void:
 	# The row's arrows are part of the row: two chevrons hanging off the ends of the
 	# basket in the world, not a screen overlay.
 	_build_world_arrows()
-	_btn_lock = _make_button(root, "BtnLock", "SET ANGLE", 400.0, 116.0, 0.0, 236.0, Color(0.98, 0.66, 0.24), 46)
-	_btn_roll = _make_button(root, "BtnRoll", "ROLL", 400.0, 116.0, 0.0, 236.0, Color(0.58, 0.92, 0.58), 52)
-	_btn_edit = _make_button(root, "BtnEdit", "EDIT", 168.0, 96.0, -320.0, 236.0, Color(0.72, 0.76, 0.84), 34)
+	_btn_lock = _make_button(root, "BtnLock", "CONFIRM", CENTER_KEY_W, 116.0, 0.0, 236.0, Color(0.98, 0.66, 0.24), 50)
+	_btn_roll = _make_button(root, "BtnRoll", "ROLL", CENTER_KEY_W, 116.0, 0.0, 236.0, Color(0.58, 0.92, 0.58), 52)
+	_btn_edit = _make_button(root, "BtnEdit", "EDIT", 168.0, 96.0, 0.0, 380.0, Color(0.72, 0.76, 0.84), 34)
 
 	_hint_label = Label.new()
 	_hint_label.add_theme_font_size_override("font_size", 28)
@@ -1602,6 +1629,8 @@ func _enter_aim() -> void:
 	_state = "aim"
 	_aim_touch = false
 	_aim_move = 0.0
+	# Unlocked on entry: dragging has to spin the prop the moment it comes to hand.
+	# Locking happens only when the player confirms the angle.
 	_angle_locked = false
 	_show_aim_buttons()
 	_opponent_tags(false)
@@ -1661,6 +1690,8 @@ func _ui_claim(pos: Vector2) -> bool:
 	# that thumb, or the player sees a joystick jump to wherever they tapped.
 	if _state == "select":
 		if _arrow_at(pos) != 0:
+			return true
+		if _button_at(pos) != "":
 			return true
 		if _item_screen_hit(pos) >= 0:
 			return true
@@ -1854,7 +1885,7 @@ func _input(event: InputEvent) -> void:
 	# Which one it was is decided on release by how far the finger travelled, so a shaky
 	# thumb never launches something it was only trying to turn.
 	if event is InputEventScreenDrag:
-		if _state == "aim" and not _angle_locked:
+		if _state == "aim":
 			_aim_spin(event.relative)
 		elif _state == "select" and _grab_slot >= 0:
 			_drag_total += absf(event.relative.x)
@@ -1864,7 +1895,7 @@ func _input(event: InputEvent) -> void:
 				_swipe = 0.0
 		return
 	if event is InputEventMouseMotion and _aim_touch:
-		if _state == "aim" and not _angle_locked:
+		if _state == "aim":
 			_aim_spin(event.relative)
 		elif _state == "select" and _grab_slot >= 0:
 			_drag_total += absf(event.relative.x)
@@ -1892,6 +1923,10 @@ func _input(event: InputEvent) -> void:
 			# tap still picks it, a sideways pull slides the row.
 			_grab_slot = -1
 			if _arrow_hit(at):
+				return
+			# The centre key is live while picking: it was never consulted here, so the
+			# only way into aim was tapping the prop itself.
+			if _button_hit(at):
 				return
 			_grab_slot = _item_screen_hit(at)
 			if _ui_swallows(at):
@@ -2350,6 +2385,7 @@ func _process(delta: float) -> void:
 	_tick_world_arrows(delta)
 	if _cycle_hold > 0.0:
 		_cycle_hold = maxf(0.0, _cycle_hold - delta)
+
 	if input_sync != null:
 		input_sync.aiming = false
 		# Picking and turning are the same gesture as looking around: on a phone the
