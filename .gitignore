@@ -24,3 +24,6 @@ mono_crash.*.json
 
 # Bulk asset kit shipped only inside store.pck (keeps phone pulls light)
 assets/store/the80s_all/
+
+# 导出产物，只发豆包应用，不进仓库
+pub/
