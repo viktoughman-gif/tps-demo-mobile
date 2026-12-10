@@ -1630,10 +1630,13 @@ func _aim_quat() -> Quaternion:
 
 
 func _aim_spin(rel: Vector2) -> void:
-	# Drag right spins it clockwise, drag up tips it away - the same hand feel as
-	# grabbing the thing and turning it, at a rate that keeps the prop under the thumb.
-	_aim_yaw = fposmod(_aim_yaw - rel.x * AIM_SENS_X, 360.0)
-	_aim_pitch = clampf(_aim_pitch - rel.y * AIM_SENS_Y, -72.0, 72.0)
+	# Direct manipulation: the face of the object follows the thumb. Drag right turns
+	# its front to the right, drag down tips its front towards you. The signs were the
+	# other way round because the old mapping was written from the camera's point of
+	# view instead of from the object's; both axes are flipped together so the object
+	# stays under the finger on the diagonal too.
+	_aim_yaw = fposmod(_aim_yaw + rel.x * AIM_SENS_X, 360.0)
+	_aim_pitch = clampf(_aim_pitch + rel.y * AIM_SENS_Y, -72.0, 72.0)
 	_aim_move += absf(rel.x) + absf(rel.y)
 
 

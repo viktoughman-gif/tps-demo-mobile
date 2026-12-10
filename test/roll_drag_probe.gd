@@ -28,7 +28,7 @@ func _run() -> void:
 	_roll.set("_aim_grab", 3)
 	_roll.call("_drag_finger", 3, Vector2(120.0, 0.0))
 	await process_frame
-	print("owner_drag yaw=%.2f (want %.2f)" % [float(_roll.get("_aim_yaw")), yaw0 - 36.0])
+	print("owner_drag yaw=%.2f (want %.2f)" % [float(_roll.get("_aim_yaw")), yaw0 + 36.0])
 
 	# 3) another finger again, with a grab already held: still ignored.
 	var yaw1: float = float(_roll.get("_aim_yaw"))
