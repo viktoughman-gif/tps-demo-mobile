@@ -65,6 +65,13 @@ timeout 60 <godot> --headless --path . --quit-after 30 roll/roll.tscn 2>&1 | gre
 
 发布后必须轮询到 `status: finished`，用 `apps +release-get` 返回的 `online_url` 交付，不要自己拼链接。
 
+**发布后必须推 GitHub（用户明确要求，不可跳过）：** `publish.sh` 末尾会自动执行 `sync_github`——把工作区里改动过的源码提交（提交信息带本次 `release_id`），再 `git push origin HEAD`。语义是"线上包与仓库永远一致"：用户按线上链接测的版本，必须能在仓库里找到对应提交。
+
+- `pub/` 是导出产物，已在 `.gitignore` 里排除，任何情况下都不进仓库。
+- push 失败（凭证/网络）不能当成成功：脚本会打印失败原因，此时源码已在本地提交，需要重试推送后再告诉用户"已同步"。
+- 手动补推：`git -C ~/tps-demo push origin HEAD`。
+- 仓库地址 `https://github.com/viktoughman-gif/tps-demo-mobile`（仅作代码备份，不作为分发渠道——用户否决用 GitHub Pages 发布，嫌下载慢）。
+
 ## 四、验收
 
 1. `index.html`、`index.pck`、`index.wasm` 均 200，wasm 的 `content-type` 为 `application/wasm`，pck 支持 Range。
