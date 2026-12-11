@@ -93,9 +93,11 @@ timeout 60 <godot> --headless --path . --quit-after 30 roll/roll.tscn 2>&1 | gre
 
 现方案（`pack_web.sh` 已内置，勿手工改 `pub/`）：
 
-- 构建时把 `index.wasm`/`index.pck` 的 md5 直接写进 `index.html` 的 `#tps-asset-cache` 脚本（无需运行时再取 json，避开跨域读 302 响应）。
+- 构建时额外产出 `index.wasm.gz` / `index.pck.gz`（38M→9.7M、17M→13M，首包从 ~57MB 降到 ~23MB），原始文件保留，供不支持 `DecompressionStream` 的旧浏览器回退。
+- 两件的 md5 写进 `index.html` 的 `#tps-asset-cache` 脚本（无需运行时再取 json，避开跨域读 302 响应）。
 - 该脚本**必须注入在 `</head>`**——引擎启动脚本在 body 里，注入晚了 `fetch` 已经被调用过。
-- 运行时给 `window.fetch` 打补丁：请求名以 `index.wasm`/`index.pck` 结尾时（Godot 传的是相对名，正则要允许无前导 `/`），先查 IndexedDB `tps-assets/files`，键为 `kind:md5`；命中直接 `new Response(blob, {headers:{'Content-Type':'application/wasm'|<octet-stream>}})` 返回，未命中才走网络，成功后 `resp.clone().blob()` 存入。
+- 运行时给 `window.fetch` 打补丁：请求名以 `index.wasm`/`index.pck` 结尾时（Godot 传的是相对名，正则要允许无前导 `/`），先查 IndexedDB `tps-assets/files`，键为 `kind:md5`；命中直接 `new Response(blob, …)` 返回；未命中才去取同名 `.gz`（按魔数 `1f 8b` 判断是否真压缩，CDN 若已解压则直接使用），解压后存进 IndexedDB 再交给引擎。
+- **更新不会被打缓存挡住**：键里带内容哈希，改了 `.gd` 重新导出 → pck 哈希变 → 只重下 pck（wasm 复用）。实测把 1 个字节塞进 pck 后，只有 `index.pck.gz` 被重新请求。
 - 启动时用 openCursor 删掉不匹配当前哈希的旧条目，避免每版都留 57MB。
 
 验证方法（本地即可，别只看"能跑"）：`python3` 起本地服务 + `chromium --headless=new --user-data-dir=<干净目录>` 连续跑两次，统计服务端对 `index.wasm|index.pck` 的请求数——第一次 2，**第二次必须 0**；同时看 profile 下 `Default/IndexedDB` 是否涨到 ~55M。
