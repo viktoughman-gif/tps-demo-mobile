@@ -91,8 +91,10 @@ PYEOF
 #   2) 构建时把两件 md5 写进 index.html，运行时给 window.fetch 打补丁：
 #      先查 IndexedDB，命中直出；否则取 .gz、就地解压，存入 IndexedDB 后再交给引擎。
 #   3) 旧浏览器没有 DecompressionStream 时回退原始 index.wasm / index.pck（两件都发）。
-WASM_HASH=$(md5sum pub/index.wasm | cut -d' ' -f1)
-PCK_HASH=$(md5sum pub/index.pck | cut -d' ' -f1)
+# md5 要在 Linux(md5sum) 和 macOS(md5) 上都能算
+md5of() { if command -v md5sum >/dev/null 2>&1; then md5sum "$1" | cut -d' ' -f1; else md5 -q "$1"; fi; }
+WASM_HASH=$(md5of pub/index.wasm)
+PCK_HASH=$(md5of pub/index.pck)
 gzip -9 -n -c pub/index.wasm > pub/index.wasm.gz
 gzip -9 -n -c pub/index.pck > pub/index.pck.gz
 export WASM_HASH PCK_HASH
