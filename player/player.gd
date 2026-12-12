@@ -228,6 +228,8 @@ func _physics_process(delta: float) -> void:
 	# Animal bodies are not retargeted: their own clips are driven from the
 	# controller's movement state, so a walk cycle always matches the actual speed.
 	Skins.update_pet(self, Vector2(velocity.x, velocity.z).length(), is_on_floor(), velocity.y)
+	# Streamed bodies that come with baked clips use the same move states.
+	Skins.update_remote(self, Vector2(velocity.x, velocity.z).length(), is_on_floor(), velocity.y)
 	if local_control:
 		apply_input(delta)
 	else:

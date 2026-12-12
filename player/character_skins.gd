@@ -31,6 +31,11 @@ const REMOTE: Dictionary = {
 		"yaw": 180.0,
 		"height": 1.72,
 		"toon": true,
+		# Off by default: the baked Mixamo library came out unposable because the
+		# VRM's root rotates the whole skeleton frame, so clip keys baked in skeleton
+		# space landed as identity. Left here as the switch for a later attempt;
+		# until it is proven on screen the runtime retarget below is what runs.
+		"anim_lib": "",
 	},
 }
 
@@ -489,10 +494,12 @@ static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	model.add_child(root)
 	root.set_meta(&"skin_remote", true)
 	_fit_remote(root, model, dst, float(cfg.get("height", 0.0)))
-	# Two ways to make a download move: play the clip it ships with (best fidelity,
-	# it is what the artist keyframed), otherwise borrow our rig's motion bone by
-	# bone. Only one of them may write poses, or they fight every frame.
+	# Three ways to make a download move, best first: its own clips, a baked clip
+	# library shipped in the build, and only then bone-by-bone retargeting of our
+	# rig (which cannot survive a rig whose rest axes disagree with ours).
 	var animated: bool = _play_intrinsic(root)
+	if not animated and str(cfg.get("anim_lib", "")) != "":
+		animated = _attach_clips(id, root, str(cfg["anim_lib"]))
 	if not animated:
 		var driver: Node = preload("res://player/remote_rig.gd").new()
 		driver.set_meta(&"skin_remote", true)
@@ -501,6 +508,79 @@ static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	_remote_root = root
 	current = "remote:" + id
 	return true
+
+
+static func _attach_clips(id: String, root: Node3D, lib_path: String) -> bool:
+	if not ResourceLoader.exists(lib_path):
+		return false
+	var lib: AnimationLibrary = load(lib_path) as AnimationLibrary
+	if lib == null or lib.get_animation_list().is_empty():
+		return false
+	var ap: AnimationPlayer = AnimationPlayer.new()
+	ap.name = "SkinAnims"
+	root.add_child(ap)
+	if ap.has_animation_library(&""):
+		ap.remove_animation_library(&"")
+	ap.add_animation_library(&"", lib)
+	ap.set_meta(&"skin_remote", true)
+	var first: StringName = _lib_clip(lib, "idle")
+	if first == &"":
+		first = lib.get_animation_list()[0]
+	ap.play(first)
+	return true
+
+
+static func _lib_clip(lib: AnimationLibrary, want: String) -> StringName:
+	for c in lib.get_animation_list():
+		if str(c).to_lower() == want:
+			return c
+	return &""
+
+
+static func _remote_anim(node: Node3D) -> AnimationPlayer:
+	var model: Node3D = node.get_node_or_null("PlayerModel") as Node3D
+	if model == null:
+		return null
+	for c in model.get_children():
+		if not c.has_meta(&"skin_remote"):
+			continue
+		var ap: AnimationPlayer = c.get_node_or_null("SkinAnims") as AnimationPlayer
+		if ap != null:
+			return ap
+	return null
+
+
+static func update_remote(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
+	# Same state machine the animals use, but the clips are baked into her own rest
+	# frame, so nothing has to be retargeted per frame.
+	var ap: AnimationPlayer = _remote_anim(player)
+	if ap == null:
+		return
+	var want: String = "idle"
+	if not on_floor:
+		want = "idle"
+	elif speed > 4.6:
+		want = "run"
+	elif speed > 0.22:
+		want = "walk"
+	var clip: StringName = _ap_clip(ap, want)
+	if clip == &"":
+		return
+	if ap.current_animation == String(clip):
+		if want == "walk":
+			ap.speed_scale = clampf(speed / 2.0, 0.6, 1.45)
+		elif want == "run":
+			ap.speed_scale = clampf(speed / 5.0, 0.75, 1.4)
+		return
+	ap.speed_scale = 1.0
+	ap.play(clip, 0.18)
+
+
+static func _ap_clip(ap: AnimationPlayer, want: String) -> StringName:
+	for c in ap.get_animation_list():
+		if str(c).to_lower() == want:
+			return c
+	return &""
 
 
 static func _play_intrinsic(n: Node) -> bool:
