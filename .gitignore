@@ -27,3 +27,6 @@ assets/store/the80s_all/
 
 # 导出产物，只发豆包应用，不进仓库
 pub/
+
+# MCP 录屏/截图产物与运行日志（godot-mcp 在工程内生成）
+.godot-mcp/
