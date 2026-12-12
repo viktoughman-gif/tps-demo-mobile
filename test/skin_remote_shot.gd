@@ -53,6 +53,7 @@ func _ready() -> void:
 	_body.rotation_degrees = Vector3(0.0, 180.0, 0.0)
 	for c in _body.find_children("*", "Camera3D", true, false):
 		(c as Camera3D).queue_free()
+	print("RESTORE current=", CharacterSkins.current)
 
 	var root: Node3D = await _load_remote()
 	if root == null:

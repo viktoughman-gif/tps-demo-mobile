@@ -100,6 +100,13 @@ static func apply(player: Node3D, id: String = "", remember: bool = true) -> voi
 	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
 	if model == null:
 		return
+	if want.begins_with("remote:"):
+		# A streamed body that was worn last session comes back from the cache on
+		# launch: without this, every respawn put the robot back and the player had
+		# to tap ALICIA again (the file was local, so it was instant, but it still
+		# read as "my skin keeps resetting").
+		_restore_remote(player, want.substr(7), remember)
+		return
 	var skel: Skeleton3D = _find_skeleton(model)
 	if skel == null:
 		return
@@ -139,8 +146,23 @@ static func _load_pref() -> void:
 	if cfg.load(SKIN_FILE) != OK:
 		return
 	var id: String = str(cfg.get_value("skin", "current", SKIN_ROBOT))
-	if id == SKIN_ROBOT or STYLES.has(id) or id.begins_with("pet_"):
+	if id == SKIN_ROBOT or STYLES.has(id) or id.begins_with("pet_") or id.begins_with("remote:"):
 		current = id
+
+
+static func _restore_remote(player: Node3D, id: String, remember: bool) -> void:
+	var cache: String = "%s/%s.glb" % [REMOTE_DIR, id]
+	if not FileAccess.file_exists(cache):
+		# Chosen but never downloaded (or the cache was wiped): stand in as the
+		# robot and leave the saved choice alone, so the next tap only re-downloads.
+		if remember:
+			current = SKIN_ROBOT
+		return
+	var root: Node3D = _instantiate(cache)
+	if root != null and apply_remote(player, id, root):
+		return
+	if remember:
+		current = SKIN_ROBOT
 
 
 static func _save_pref(id: String) -> void:
