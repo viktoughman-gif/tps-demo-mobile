@@ -32,13 +32,10 @@ const REMOTE: Dictionary = {
 		"height": 1.72,
 		"toon": true,
 		# Off by default: the baked Mixamo library came out unposable because the
-		# VRM's root rotates the whole skeleton frame, so clip keys baked in skeleton
-		# space landed as identity. Left here as the switch for a later attempt;
-		# until it is proven on screen the runtime retarget below is what runs.
-		"anim_lib": "",
-		# She ships zero clips and no transferable rig, so locomotion is driven by
-		# player/anime_motion.gd: world-axis limb swings, no cross-rig copying.
-		"procedural": true,
+		# Strictly additive Mixamo pose clip library (res://assets/skins/alicia_lib.res).
+		"anim_lib": "res://assets/skins/alicia_lib.res",
+		# She ships zero clips; her rig is Mixamo-named, so real Mixamo clips are
+		# re-labelled onto her bones at build time (tools/mixamo_lib.gd).
 	},
 }
 
@@ -497,19 +494,11 @@ static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	model.add_child(root)
 	root.set_meta(&"skin_remote", true)
 	_fit_remote(root, model, dst, float(cfg.get("height", 0.0)))
-	# Three ways to make a download move, best first: its own clips, a baked clip
-	# library shipped in the build, and only then bone-by-bone retargeting of our
-	# rig (which cannot survive a rig whose rest axes disagree with ours).
+	# Two ways to make a download move: clips baked into its own file, or a
+	# Mixamo clip library shipped with the build. No procedural bone wiggling.
 	var animated: bool = _play_intrinsic(root)
 	if not animated and str(cfg.get("anim_lib", "")) != "":
 		animated = _attach_clips(id, root, str(cfg["anim_lib"]))
-	if not animated and bool(cfg.get("procedural", false)):
-		var motion: Node = preload("res://player/anime_motion.gd").new()
-		motion.name = "AnimeMotion"
-		motion.set_meta(&"skin_remote", true)
-		model.add_child(motion)
-		motion.call("bind", src)
-		animated = true
 	if not animated:
 		var driver: Node = preload("res://player/remote_rig.gd").new()
 		driver.set_meta(&"skin_remote", true)
@@ -571,15 +560,7 @@ static func _remote_anim(node: Node3D) -> AnimationPlayer:
 
 
 static func update_remote(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
-	# Same state machine the animals use. Two drivers can be behind a streamed body:
-	# a baked clip library, or the procedural limb swinger for a rig that has
-	# neither its own clips nor a shareable rest pose.
-	var motion: Node = _remote_motion(player)
-	if motion != null:
-		motion.set("speed", speed)
-		motion.set("on_floor", on_floor)
-		motion.set("vy", vy)
-		return
+	# Same state machine the animals use.
 	var ap: AnimationPlayer = _remote_anim(player)
 	if ap == null:
 		return
