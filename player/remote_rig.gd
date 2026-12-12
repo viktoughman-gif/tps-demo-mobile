@@ -159,12 +159,30 @@ static func _role_of(skel: Skeleton3D) -> Dictionary:
 	var legs: Dictionary = {"L": [], "R": []}
 	for b in order:
 		var n: String = skel.get_bone_name(int(b)).to_lower()
-		var side: String = "R" if ("_r" in n or n.ends_with("r")) else ("L" if ("_l" in n or n.ends_with("l")) else "")
+		# Side has to be read before anything else: VRM/Mixamo rigs spell it out as
+		# a word ("leftarm", "rightupleg"), our own rig as a suffix ("upper_arm.l").
+		# Guessing from the last letter alone put every right arm in the left list,
+		# because "leftarm" and "rightarm" both end in "m".
+		var side: String = ""
+		if n.begins_with("left") or n.contains("_l") or n.contains(".l") or n.ends_with("_left"):
+			side = "L"
+		elif n.begins_with("right") or n.contains("_r") or n.contains(".r") or n.ends_with("_right"):
+			side = "R"
 		var side_key: String = side if side != "" else "L"
+		# Fingers are part of the arm chain by name but not one of the three joints
+		# the motion transfer has a slot for; collecting them pushed the whole
+		# right arm out of the three-slot window and left it frozen.
+		var finger: bool = false
+		for k in ["finger", "thumb", "index", "middle", "ring", "pinky"]:
+			if k in n:
+				finger = true
+				break
 		if "torso" in n or "spine" in n or "hip" in n:
 			torso.append(int(b))
 		elif "neck" in n or "head" in n:
 			neck.append(int(b))
+		elif finger:
+			continue
 		elif "arm" in n or "hand" in n:
 			arms[side_key].append(int(b))
 		elif "leg" in n or "foot" in n or "toe" in n:

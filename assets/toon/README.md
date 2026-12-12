@@ -34,3 +34,15 @@ xvfb-run -a -s "-screen 0 1280x1600x24" ~/tools/Godot_v4.7-stable_linux.x86_64 \
 
 `export_presets.cfg` 在本仓库的 `.gitignore` 里（按机器本地保存），所以那行 `assets/toon/*, toon/*` 的剔除**不会随 git 传过去**：换机器或换 agent 时，要么手工加，要么先 `git status --ignored` 确认。
 忘了加的直接后果就是 zip 顶到 55.9MB，deploy 被 50MiB 上限拒掉。
+
+
+## 皮肤接入（ALICIA 走按需下载，不进主包）
+
+Alicia 现在是 `player/character_skins.gd` 的 `REMOTE` 里的一项（id `alicia`），行为等同皮肤：
+
+- 选择器里出现 ALICIA 芯片，第一次点会从 GitHub 三个镜像下 7.6MB glb 到 `user://skins/alicia.glb`，之后秒切；
+- 挂载时 `yaw=180` 把 VRM 的 +Z 朝向掰到控制器前方，`height=1.72`、`toon=true`（三渲二 + 描边）；
+- 动作用 `player/remote_rig.gd` 的重定向驱动（她不带任何 clip），骨骼角色靠名字猜（Hips/LeftArm/LeftUpLeg 这套 Mixamo 命名），20 对关节；
+- shader 放在 `assets/shaders/`（主包内，几十 KB），模型本体仍被 `assets/toon/*` 剔除，主包体积不变。
+
+自检/出图：`xvfb-run ... --rendering-driver opengl3 res://test/skin_remote_shot.tscn`（会往 `screenshots/toon/` 出 10~13 号图）。

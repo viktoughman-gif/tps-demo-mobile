@@ -5,8 +5,8 @@ extends Node3D
 ## - `--angle=35` 可换朝向。
 
 const MODEL := "res://assets/toon/alicia.glb"
-const TOON := "res://assets/toon/toon.gdshader"
-const OUTLINE := "res://assets/toon/outline.gdshader"
+const TOON := "res://assets/shaders/toon.gdshader"
+const OUTLINE := "res://assets/shaders/outline.gdshader"
 
 var _shot := ""
 var _angle := 180.0

@@ -15,10 +15,23 @@ const SKIN_CHUNKY: String = "chunky"
 # add another entry here (id -> label + glb url) and it shows up in the picker.
 const REMOTE_DIR: String = "user://skins"
 const REMOTE: Dictionary = {
-	# Kept empty on purpose. A foreign rig can only follow our animation after a
-	# per-model calibration pass; until one exists for a given download, offering the
-	# chip means offering a body that either walks on its own clip or stands in a
-	# T-pose, which is worse than not having it.
+	# A foreign rig can only follow our animation after a per-model calibration pass.
+	# Alicia is calibrated: Mixamo-style bone names (Hips/LeftArm/LeftUpLeg) resolve
+	# through remote_rig.gd's role guesser, she ships no clip of her own so the
+	# retarget driver is what moves her, and yaw 180 turns the VRM's +Z facing to
+	# our controller's -Z. `toon` paints her with the cel shader instead of the raw
+	# VRM sheet. Nothing is in the build: the first tap streams 7.6 MB.
+	"alicia": {
+		"label": "ALICIA",
+		"url": [
+			"https://gh-proxy.com/https://raw.githubusercontent.com/viktoughman-gif/tps-demo-mobile/main/assets/toon/alicia.glb",
+			"https://raw.githubusercontent.com/viktoughman-gif/tps-demo-mobile/main/assets/toon/alicia.glb",
+			"https://gh-proxy.com/https://github.com/viktoughman-gif/tps-demo-mobile/raw/main/assets/toon/alicia.glb",
+		],
+		"yaw": 180.0,
+		"height": 1.72,
+		"toon": true,
+	},
 }
 
 static var current: String = SKIN_ROBOT
@@ -340,12 +353,30 @@ static func request_remote(host: Node, id: String, on_done: Callable) -> void:
 		return
 	# Nothing is shipped in the build: the first tap streams a single glb and keeps
 	# it in the user folder, every later tap is instant.
+	_download_mirror(host, id, cache, 0, on_done)
+
+
+static func _urls_of(id: String) -> Array:
+	var u: Variant = REMOTE[id].get("url", "")
+	if u is String:
+		return [str(u)]
+	return u as Array
+
+
+static func _download_mirror(host: Node, id: String, cache: String, at: int, on_done: Callable) -> void:
+	# Three mirrors of the same file (gh-proxy, raw, github.com raw). raw.github is
+	# blocked in mainland China often enough that a single URL is a coin flip.
+	var urls: Array = _urls_of(id)
+	if at >= urls.size():
+		on_done.call(null)
+		return
 	var http: HTTPRequest = HTTPRequest.new()
+	http.timeout = 120.0
 	host.add_child(http)
-	http.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
+	http.request_completed.connect(func(res: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
 		http.queue_free()
-		if code != 200 or body.is_empty():
-			on_done.call(null)
+		if res != HTTPRequest.RESULT_SUCCESS or code != 200 or body.is_empty():
+			_download_mirror(host, id, cache, at + 1, on_done)
 			return
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(REMOTE_DIR))
 		var f: FileAccess = FileAccess.open(cache, FileAccess.WRITE)
@@ -353,7 +384,7 @@ static func request_remote(host: Node, id: String, on_done: Callable) -> void:
 		f.close()
 		on_done.call(_instantiate(cache))
 	)
-	http.request(str(REMOTE[id]["url"]))
+	http.request(str(urls[at]))
 
 
 static func _instantiate(path: String) -> Node3D:
@@ -369,6 +400,48 @@ static func _instantiate(path: String) -> Node3D:
 	return wrap
 
 
+const TOON_SHADER: String = "res://assets/shaders/toon.gdshader"
+const OUTLINE_SHADER: String = "res://assets/shaders/outline.gdshader"
+
+
+static func _apply_toon(node: Node3D) -> void:
+	# Same treatment the showcase scene uses, minus the hand-tuned camera: every
+	# surface keeps its own albedo sheet (the character's colours live in the
+	# texture) and gets a two-step cel ramp plus a front-culled outline shell. The
+	# outline is thinner on hair and eyes, or a 7.6 MB VRM turns into a black blob.
+	var toon_shader: Shader = load(TOON_SHADER) as Shader
+	var outline_shader: Shader = load(OUTLINE_SHADER) as Shader
+	if toon_shader == null or outline_shader == null:
+		return
+	for n in _all_meshes(node):
+		var mi: MeshInstance3D = n as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var src: Material = mi.get_active_material(i)
+			var mat: ShaderMaterial = ShaderMaterial.new()
+			mat.shader = toon_shader
+			var tex: Texture2D = null
+			var col: Color = Color(1, 1, 1)
+			if src is BaseMaterial3D:
+				tex = (src as BaseMaterial3D).albedo_texture
+				col = (src as BaseMaterial3D).albedo_color
+			mat.set_shader_parameter("albedo_tex", tex)
+			mat.set_shader_parameter("use_tex", tex != null)
+			mat.set_shader_parameter("albedo_color", col)
+			var low: String = mi.name.to_lower()
+			var w: float = 0.0035
+			if low.findn("hair") >= 0 or low.findn("ribbon") >= 0:
+				w = 0.0016
+			elif low.findn("eye") >= 0 or low.findn("face") >= 0:
+				w = 0.0012
+			var outline: ShaderMaterial = ShaderMaterial.new()
+			outline.shader = outline_shader
+			outline.set_shader_parameter("width", w)
+			mat.next_pass = outline
+			mi.set_surface_override_material(i, mat)
+
+
 static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	var model: Node3D = player.get_node_or_null("PlayerModel") as Node3D
 	if model == null or root == null:
@@ -378,11 +451,22 @@ static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	if dst == null or src == null:
 		return false
 	clear_remote(player)
+	# A streamed body is a whole body, so an animal that was being worn has to go:
+	# otherwise ALICIA arrives with the fox still standing on the same capsule.
+	_clear_pet(player)
 	_clear_dummy(dst)
 	_set_original_visible(model, false)
+	var cfg: Dictionary = REMOTE.get(id, {})
+	var yaw: float = float(cfg.get("yaw", 0.0))
+	if not is_zero_approx(yaw):
+		# glTF faces -Z, which is our controller's forward; VRM is authored facing
+		# +Z, so every VRM body arrives walking backwards until it is turned.
+		root.rotation_degrees.y += yaw
+	if bool(cfg.get("toon", false)):
+		_apply_toon(root)
 	model.add_child(root)
 	root.set_meta(&"skin_remote", true)
-	_fit_remote(root, model, dst)
+	_fit_remote(root, model, dst, float(cfg.get("height", 0.0)))
 	# Two ways to make a download move: play the clip it ships with (best fidelity,
 	# it is what the artist keyframed), otherwise borrow our rig's motion bone by
 	# bone. Only one of them may write poses, or they fight every frame.
@@ -428,14 +512,15 @@ static func clear_remote(player: Node3D) -> void:
 
 # Scale the downloaded body to our height and slide it so the hips and the soles
 # land where the rig expects them.
-static func _fit_remote(root: Node3D, model: Node3D, skel: Skeleton3D) -> void:
+static func _fit_remote(root: Node3D, model: Node3D, skel: Skeleton3D, height: float = 0.0) -> void:
 	# Everything here happens in PlayerModel space, not world space: the player can
 	# be standing anywhere, so world coordinates would drop the body at the origin.
 	var inv: Transform3D = model.global_transform.affine_inverse()
 	var a: AABB = _walk_aabb(root, inv)
 	if a.size.y < 0.001:
 		return
-	root.scale = root.scale * (1.80 / a.size.y)
+	var want: float = height if height > 0.0 else 1.80
+	root.scale = root.scale * (want / a.size.y)
 	var b: AABB = _walk_aabb(root, inv)
 	var hips_i: int = skel.find_bone("hips")
 	var skel_x: Transform3D = inv * skel.global_transform
