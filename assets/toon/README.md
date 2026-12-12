@@ -29,3 +29,8 @@ xvfb-run -a -s "-screen 0 1280x1600x24" ~/tools/Godot_v4.7-stable_linux.x86_64 \
 - `toon.gdshader` 是 `unshaded` + 手写「假光」二值化：不走 Godot 的 `light()`，避免 `LIGHT_COLOR` 里的 π 与能量叠加导致过曝（这个坑在 Godot 里很容易踩，实测会把肤色/白裙直接吹成纯白）。
 - 明暗用 `smoothstep(shadow_step±shadow_soft, dot(N,L))` 切两档，阴影染色偏冷（`shadow_tint`）。
 - 描边是 `next_pass` + `cull_front` + 顶点沿法线外扩（`outline.gdshader`），按部件给不同宽度：头发/丝带 0.0016、脸/眼 0.0012、身体 0.0035。
+
+## 注意（跨机器）
+
+`export_presets.cfg` 在本仓库的 `.gitignore` 里（按机器本地保存），所以那行 `assets/toon/*, toon/*` 的剔除**不会随 git 传过去**：换机器或换 agent 时，要么手工加，要么先 `git status --ignored` 确认。
+忘了加的直接后果就是 zip 顶到 55.9MB，deploy 被 50MiB 上限拒掉。
