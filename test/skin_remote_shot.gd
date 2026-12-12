@@ -95,7 +95,7 @@ func _ready() -> void:
 	# Walk cycle: the retarget has to follow the rig's locomotion, not just idle.
 	_cam.position = Vector3(0.0, 1.05, 3.4)
 	_cam.look_at(Vector3(0.0, 0.95, 0.0))
-	_body.call("animate", 2, 0.1)
+	CharacterSkins.update_remote(_body, 1.8, true, 0.0)
 	for i in 30:
 		await get_tree().process_frame
 	_save("13_skin_walk.png")

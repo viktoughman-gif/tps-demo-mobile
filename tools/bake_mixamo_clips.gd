@@ -12,7 +12,7 @@ extends SceneTree
 #
 # Run: godot --headless --path . --script tools/bake_mixamo_clips.gd
 
-const XBOT := "/tmp/xbot.glb"
+const XBOT := "res://assets/anime/xbot_source.glb"
 const OUT := "res://assets/anime/alicia_library.res"
 const FPS := 24.0
 

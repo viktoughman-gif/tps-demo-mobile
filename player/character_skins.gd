@@ -36,6 +36,9 @@ const REMOTE: Dictionary = {
 		# space landed as identity. Left here as the switch for a later attempt;
 		# until it is proven on screen the runtime retarget below is what runs.
 		"anim_lib": "",
+		# She ships zero clips and no transferable rig, so locomotion is driven by
+		# player/anime_motion.gd: world-axis limb swings, no cross-rig copying.
+		"procedural": true,
 	},
 }
 
@@ -500,6 +503,13 @@ static func apply_remote(player: Node3D, id: String, root: Node3D) -> bool:
 	var animated: bool = _play_intrinsic(root)
 	if not animated and str(cfg.get("anim_lib", "")) != "":
 		animated = _attach_clips(id, root, str(cfg["anim_lib"]))
+	if not animated and bool(cfg.get("procedural", false)):
+		var motion: Node = preload("res://player/anime_motion.gd").new()
+		motion.name = "AnimeMotion"
+		motion.set_meta(&"skin_remote", true)
+		model.add_child(motion)
+		motion.call("bind", src)
+		animated = true
 	if not animated:
 		var driver: Node = preload("res://player/remote_rig.gd").new()
 		driver.set_meta(&"skin_remote", true)
@@ -537,6 +547,16 @@ static func _lib_clip(lib: AnimationLibrary, want: String) -> StringName:
 	return &""
 
 
+static func _remote_motion(node: Node3D) -> Node:
+	var model: Node3D = node.get_node_or_null("PlayerModel") as Node3D
+	if model == null:
+		return null
+	for c in model.get_children():
+		if c.has_method("bind") and c.get("speed") != null and c.has_meta(&"skin_remote"):
+			return c
+	return null
+
+
 static func _remote_anim(node: Node3D) -> AnimationPlayer:
 	var model: Node3D = node.get_node_or_null("PlayerModel") as Node3D
 	if model == null:
@@ -551,8 +571,15 @@ static func _remote_anim(node: Node3D) -> AnimationPlayer:
 
 
 static func update_remote(player: Node3D, speed: float, on_floor: bool, vy: float) -> void:
-	# Same state machine the animals use, but the clips are baked into her own rest
-	# frame, so nothing has to be retargeted per frame.
+	# Same state machine the animals use. Two drivers can be behind a streamed body:
+	# a baked clip library, or the procedural limb swinger for a rig that has
+	# neither its own clips nor a shareable rest pose.
+	var motion: Node = _remote_motion(player)
+	if motion != null:
+		motion.set("speed", speed)
+		motion.set("on_floor", on_floor)
+		motion.set("vy", vy)
+		return
 	var ap: AnimationPlayer = _remote_anim(player)
 	if ap == null:
 		return
